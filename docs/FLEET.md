@@ -130,7 +130,9 @@ defaults them to `http://azbd3:8081/v1` and `Qwen3.8-Flash-Next-oQ4e-mtp`
 (oMLX on azbd3, the resident model since 2026-12-12, kata jibot-code#zs7j;
 GLM-5.3-Flash on 8080 before that), with provider id `azbd3`, so
 `fresheyes.sh --local` works on every fleet Mac on the tailnet with nothing
-set. The three lines live in the merge's follow-up commit, not on a branch, and
+set. The three lines live only on the integration branch (first in the merge's
+follow-up commit; the URL and model last set in the zs7j commit), not on a fix
+branch, and
 the fleet case in `tests/fresheyes-gpt-provider-test.sh` replaces upstream's
 missing-variable case (which cannot be expressed once defaults exist). The
 local reviewer may read private repos: azbd3 is a trusted machine on the
