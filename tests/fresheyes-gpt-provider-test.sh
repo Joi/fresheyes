@@ -778,7 +778,8 @@ if [[ "$status" -ne 1 ]] || ! grep -q 'built-in provider id' "$TEST_TMP/local-re
 fi
 
 # Fleet policy on this branch: with none of the FRESHEYES_LOCAL_* variables set,
-# --local reviews on azbd3's GLM-5.3-Flash (kata jibot-code#c3r7). Upstream's
+# --local reviews on azbd3's Qwen3.8-Flash-Next on oMLX (kata jibot-code#c3r7,
+# moved from GLM-5.3-Flash on 8080 by jibot-code#zs7j). Upstream's
 # runner refuses instead; that case is on fix/local-codex-provider.
 rm -f "$ARGV_FILE"
 PATH="$FAKE_BIN:$PATH" \
@@ -801,10 +802,10 @@ with open(sys.argv[1], encoding="utf-8") as handle:
     argv = json.load(handle)
 
 model_index = argv.index("--model")
-if argv[model_index + 1] != "/Users/joi/models/GLM-5.3-Flash-MLX-mixed-4_8bit":
-    raise SystemExit(f"fleet --local default model is azbd3's GLM-5.3-Flash: {argv!r}")
+if argv[model_index + 1] != "Qwen3.8-Flash-Next-oQ4e-mtp":
+    raise SystemExit(f"fleet --local default model is azbd3's Qwen3.8-Flash-Next: {argv!r}")
 for expected in (
-    'model_providers.azbd3.base_url="http://azbd3:8080/v1"',
+    'model_providers.azbd3.base_url="http://azbd3:8081/v1"',
     'model_provider="azbd3"',
 ):
     if expected not in argv:

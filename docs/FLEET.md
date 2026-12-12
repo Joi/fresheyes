@@ -34,7 +34,10 @@ branch-review scope example in `SKILL.md` from `main...HEAD` to
 `fleet-2026.11.09` adds `fix/local-codex-provider` (kata jibot-code#c3r7):
 `--local`, a Codex review against an OpenAI-compatible server of one's own,
 with the provider passed on the `codex exec` line. On this branch the
-provider defaults to azbd3's GLM-5.3-Flash (see the next section).
+provider defaulted to azbd3's GLM-5.3-Flash on port 8080 (see the next
+section). `fleet-2026.12.12` moves the default to Qwen3.8-Flash-Next on oMLX,
+port 8081, after the azbd3 cutover (kata jibot-code#zs7j), and SKILL.md says a
+`--local` PASSED is advisory.
 
 This file exists only on the integration branch. It is not offered upstream.
 
@@ -123,17 +126,28 @@ The `--local` defaults are the third piece of fleet policy on this branch
 (kata jibot-code#c3r7, the first consumer of azbd3, jibot-code#ea1r). Upstream's
 `fix/local-codex-provider` requires `FRESHEYES_LOCAL_BASE_URL` and
 `FRESHEYES_LOCAL_MODEL` and refuses without them; the integration branch
-defaults them to `http://azbd3:8080/v1` and
-`/Users/joi/models/GLM-5.3-Flash-MLX-mixed-4_8bit`, with provider id `azbd3`,
-so `fresheyes.sh --local` works on every fleet Mac on the tailnet with nothing
+defaults them to `http://azbd3:8081/v1` and `Qwen3.8-Flash-Next-oQ4e-mtp`
+(oMLX on azbd3, the resident model since 2026-12-12, kata jibot-code#zs7j;
+GLM-5.3-Flash on 8080 before that), with provider id `azbd3`, so
+`fresheyes.sh --local` works on every fleet Mac on the tailnet with nothing
 set. The three lines live in the merge's follow-up commit, not on a branch, and
 the fleet case in `tests/fresheyes-gpt-provider-test.sh` replaces upstream's
 missing-variable case (which cannot be expressed once defaults exist). The
 local reviewer may read private repos: azbd3 is a trusted machine on the
 tailnet and no request leaves it (cell-fleet `ops/baton/ROUTING.md` Gate 1 bars
 the z.ai and Moonshot lanes from private material; this one is exempt because
-it is not a third party). It is slower than Sol (tens of tokens per second,
-prefill in the hundreds), so a branch review takes minutes to tens of minutes.
+it is not a third party; the model is Qwen's, the hardware and the serving
+are ours, and dotfiles-private `routing.toml` carries it as the trusted card
+`qwen3.8-flash-next-azbd3`). In the jibot-code#401h bake-off it decoded at
+107-127 tokens per second with MTP on, prefilled at 4.6-5.2 thousand, refused
+prompts above its 262144-token context, and finished each of five branch
+reviews in 3-14 minutes at reasoning medium. Its PASSED is advisory, never the
+independent review before a handoff: in that bake-off it passed four of five
+known-bad changes and graded real defects minor. It also writes the verdict in
+brackets (`INDEPENDENT CODE REVIEW [FAILED]`), which `fresheyes-verdict.py`
+does not match, so a caller that reads only the recorded verdict sees none;
+read the review text. The advisory sentence in SKILL.md belongs to this same
+piece of fleet policy.
 `routing.toml` does not yet carry these two values; add a `[review]` field and
 teach `routing-project` the third line before the next upstream merge, or
 check them by hand.

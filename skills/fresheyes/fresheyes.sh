@@ -122,11 +122,12 @@ case "$PROVIDER" in
     # step. The server must speak the Responses API: Codex 0.159 dropped
     # wire_api = "chat". FRESHEYES_MODEL is not consulted: a GPT name pinned
     # there must never be sent to a local server.
-    # Fleet policy (kata jibot-code#c3r7): the default local reviewer is
-    # GLM-5.3-Flash on azbd3, the Tokyo model appliance on the tailnet; the
-    # integration branch carries these defaults, upstream requires the variables.
-    LOCAL_BASE_URL="${FRESHEYES_LOCAL_BASE_URL:-http://azbd3:8080/v1}"
-    MODEL="${FRESHEYES_LOCAL_MODEL:-/Users/joi/models/GLM-5.3-Flash-MLX-mixed-4_8bit}"
+    # Fleet policy (kata jibot-code#c3r7, moved by jibot-code#zs7j): the default
+    # local reviewer is Qwen3.8-Flash-Next on oMLX on azbd3, the Tokyo model
+    # appliance on the tailnet; the integration branch carries these defaults,
+    # upstream requires the variables.
+    LOCAL_BASE_URL="${FRESHEYES_LOCAL_BASE_URL:-http://azbd3:8081/v1}"
+    MODEL="${FRESHEYES_LOCAL_MODEL:-Qwen3.8-Flash-Next-oQ4e-mtp}"
     if [[ -z "$LOCAL_BASE_URL" || -z "$MODEL" ]]; then
       echo "Error: --local needs FRESHEYES_LOCAL_BASE_URL (the server's /v1 base URL) and FRESHEYES_LOCAL_MODEL (its model id)." >&2
       exit 1

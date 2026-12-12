@@ -51,6 +51,8 @@ Default to a **different model family** from yourself — model diversity improv
 
 `--local` runs the review through Codex against an OpenAI-compatible server you run yourself (vLLM, llama.cpp, mlx); it needs `FRESHEYES_LOCAL_BASE_URL` and `FRESHEYES_LOCAL_MODEL` set (see the README) and is for material that may not leave your machines. Use it only when the user asks for it or the environment names it as the reviewer for the repository.
 
+A `--local` PASSED is advisory. It is never the independent review a handoff requires: on the fleet's five known-bad changes the default local model (Qwen3.8-Flash-Next on azbd3) passed four and graded real defects minor (kata jibot-code#401h). Report its verdict as advisory and run the `--gpt` or `--claude` review the handoff needs. It may write the verdict in brackets (`INDEPENDENT CODE REVIEW [FAILED]`), which the runner does not record as a verdict: read the review text.
+
 GPT reviews default to **gpt-5.6-sol**. Use Astra only when the user explicitly requests it for that review, by setting `FRESHEYES_GPT_MODEL=gpt-6-astra` on that invocation. Do not escalate to Astra automatically or persist that override in an unattended workflow.
 
 The provider keyword controls which model runs the review. Do NOT include it in the scope text.
