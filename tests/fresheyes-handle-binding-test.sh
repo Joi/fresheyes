@@ -107,8 +107,8 @@ if argv[:1] == ["--version"]:
     probe = os.environ.get("FRESHEYES_FAKE_VERSION_PROBE")
     if probe:
         with open(probe, "w", encoding="utf-8") as handle:
-            handle.write("0.154.0")
-    print("codex-cli 0.154.0")
+            handle.write("0.159.1")
+    print("codex-cli 0.159.1")
     raise SystemExit(0)
 
 argv_file = os.environ.get("FRESHEYES_FAKE_ARGV")

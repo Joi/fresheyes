@@ -30,7 +30,7 @@ import re
 import sys
 
 if sys.argv[1:] == ["--version"]:
-    print("codex-cli 0.153.4")
+    print("codex-cli 0.159.1")
     raise SystemExit(0)
 
 if not sys.stdin.isatty():

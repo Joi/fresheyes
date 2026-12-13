@@ -25,8 +25,8 @@ import sys
 
 if sys.argv[1:] == ["--version"]:
     with open(os.environ["FRESHEYES_FAKE_VERSION_PROBE"], "w", encoding="utf-8") as handle:
-        handle.write(os.environ.get("FRESHEYES_FAKE_VERSION", "0.153.4"))
-    print(f"codex-cli {os.environ.get('FRESHEYES_FAKE_VERSION', '0.153.4')}")
+        handle.write(os.environ.get("FRESHEYES_FAKE_VERSION", "0.159.1"))
+    print(f"codex-cli {os.environ.get('FRESHEYES_FAKE_VERSION', '0.159.1')}")
     raise SystemExit(0)
 
 # Like the real codex exec: when stdin is not a TTY, read it to EOF before
@@ -99,8 +99,8 @@ with open(sys.argv[1], encoding="utf-8") as handle:
 
 model_index = argv.index("--model")
 actual_model = argv[model_index + 1]
-if actual_model != "gpt-5.6-sol":
-    raise SystemExit(f"expected default GPT model gpt-5.6-sol, got {actual_model!r}")
+if actual_model != "gpt-6.1-sol":
+    raise SystemExit(f"expected default GPT model gpt-6.1-sol, got {actual_model!r}")
 
 if "model_reasoning_effort=xhigh" not in argv:
     raise SystemExit(f"manual GPT review did not use xhigh reasoning: {argv!r}")
@@ -333,8 +333,8 @@ with open(sys.argv[1], encoding="utf-8") as handle:
 
 model_index = argv.index("--model")
 actual_model = argv[model_index + 1]
-if actual_model != "gpt-5.6-sol":
-    raise SystemExit(f"expected automatic GPT model gpt-5.6-sol, got {actual_model!r}")
+if actual_model != "gpt-6.1-sol":
+    raise SystemExit(f"expected automatic GPT model gpt-6.1-sol, got {actual_model!r}")
 if "model_reasoning_effort=medium" not in argv:
     raise SystemExit(f"automatic GPT review did not use medium reasoning: {argv!r}")
 if "--output-schema" not in argv or "-o" not in argv:

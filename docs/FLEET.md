@@ -38,6 +38,8 @@ provider defaulted to azbd3's GLM-5.3-Flash on port 8080 (see the next
 section). `fleet-2026.12.12` moves the default to Qwen3.8-Flash-Next on oMLX,
 port 8081, after the azbd3 cutover (kata jibot-code#zs7j), and SKILL.md says a
 `--local` PASSED is advisory.
+`fleet-2026.12.14` moves the GPT default to `gpt-6.1-sol` and the Astra id in
+`SKILL.md` to `gpt-6.3-astra`, matching `routing.toml` (kata jibot-code#m1h1).
 
 This file exists only on the integration branch. It is not offered upstream.
 
@@ -81,11 +83,14 @@ truth is dotfiles-private `routing/routing.toml` `[review]`:
 lines in `fresheyes.sh` with those fields, so a merge that changes either line
 shows up as routing drift. Change `routing.toml` first, then this branch.
 
-The default GPT reviewer is `gpt-5.6-sol`, not upstream's `gpt-6-sol` (9997894;
-before that `gpt-6-astra`, 2f8e2b3). The fork keeps Sol through
-`fix/sol-review-default` because of the fleet's review cost ruling (kata
-jibot-code#g0rk). The lookup order in `skills/fresheyes/fresheyes.sh` is
-`FRESHEYES_GPT_MODEL`, then the older `FRESHEYES_MODEL`, then `gpt-5.6-sol`, so
+The default GPT reviewer is `gpt-6.1-sol`, not upstream's `gpt-6-sol` (9997894;
+before that `gpt-6-astra`, 2f8e2b3). The fork keeps Sol because of the fleet's
+review cost ruling (kata jibot-code#g0rk). `fix/sol-review-default` set it to
+`gpt-5.6-sol`; `fleet-2026.12.14` moved the line on the integration branch to
+`gpt-6.1-sol`, the model `routing.toml` has named since the accepted trial
+jibot-code#qbnc (kata jibot-code#m1h1), so the line now lives only on this
+branch, like the Fable line below. GPT-6.1 needs Codex CLI 0.159.1 or newer. The lookup order in `skills/fresheyes/fresheyes.sh` is
+`FRESHEYES_GPT_MODEL`, then the older `FRESHEYES_MODEL`, then `gpt-6.1-sol`, so
 a Mac with neither variable set runs Sol, and a Mac that still sets
 `FRESHEYES_MODEL` runs whatever that names. The README's sentences about the
 default models describe upstream, not this branch. To use Astra for one
@@ -93,7 +98,7 @@ review, set the variable on that command alone, so it does not stay in the
 shell for the next review:
 
 ```bash
-FRESHEYES_GPT_MODEL=gpt-6-astra bash skills/fresheyes/fresheyes.sh --gpt "<scope>"
+FRESHEYES_GPT_MODEL=gpt-6.3-astra bash skills/fresheyes/fresheyes.sh --gpt "<scope>"
 ```
 
 `fix/sol-review-default` is fleet policy, not a fix, so it has no upstream pull
@@ -293,7 +298,7 @@ git push origin HEAD:refs/heads/feat/fleet-snapshot    # must be a fast-forward
 
 After the merge, read the default-model lines in
 `skills/fresheyes/fresheyes.sh` (`MODEL="${FRESHEYES_GPT_MODEL:-...}"`) and
-confirm the GPT default is still `gpt-5.6-sol`. An upstream change to that line
+confirm the GPT default is still `gpt-6.1-sol`. An upstream change to that line
 merges without a conflict only when it does not touch it, so a clean merge is
 not evidence.
 

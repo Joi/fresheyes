@@ -62,7 +62,7 @@ PY
   chmod +x "$FAKE_BIN/$name"
 }
 
-write_fake codex "codex-cli 0.153.4"
+write_fake codex "codex-cli 0.159.1"
 write_fake claude "2.1.321 (Claude Code)"
 
 # Runs the launcher and echoes "<status> <elapsed-seconds>"; the caller asserts.
