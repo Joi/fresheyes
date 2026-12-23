@@ -568,6 +568,8 @@ for key in (
     "owner_pid",
     "reviewed_base",
     "reviewed_head",
+    "evidence",
+    "evidence_posted",
 ):
     if key in status_data and key not in record:
         record[key] = status_data[key]
@@ -752,6 +754,13 @@ print_result_or_pending() {
   case "$state" in
     complete)
       if print_final_review_if_nonempty "$base"; then
+        # The runner's evidence line (kata jibot-code#ws1b), last, so a caller
+        # can take the final line.
+        local evidence
+        evidence=$(status_file_field "$base" "evidence" 2>/dev/null || true)
+        if [[ "$evidence" =~ ^review:\ fresheyes\ --[a-z]+\ pass=[0-9]+\ blocker=[0-9]+\ substantive=[0-9]+\ fixed=[0-9]+\ rebutted=[0-9]+\ oid=[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+          printf '\nEvidence line:\n%s\n' "$evidence"
+        fi
         return 0
       fi
       print_failure_diagnostic "$base" "$WITHHOLD_STDERR"

@@ -40,6 +40,8 @@ port 8081, after the azbd3 cutover (kata jibot-code#zs7j), and SKILL.md says a
 `--local` PASSED is advisory.
 `fleet-2026.12.14` moves the GPT default to `gpt-6.1-sol` and the Astra id in
 `SKILL.md` to `gpt-6.3-astra`, matching `routing.toml` (kata jibot-code#m1h1).
+`fleet-2026.12.23` adds the evidence line and the delta-pass refusal (kata
+jibot-code#ws1b; see the section on them below).
 
 This file exists only on the integration branch. It is not offered upstream.
 
@@ -258,6 +260,38 @@ runner checks for no files whether or not there is a verdict. A status file
 that parses but records no state counts as missing, and its `verdict` field no
 longer reaches the JSON. A handle mismatch still wins.
 
+Since `fleet-2026.12.23` fresheyes writes the fleet's review evidence itself
+and refuses a delta pass that has no blocker fix to review (kata
+jibot-code#ws1b, piece 3b of the rules review jibot-code#g0fd). It is fleet
+policy, the fourth piece on this branch: the grammar is repoman's
+(cell-fleet `ops/repoman/repomancore/review.py`) and the delta rule is ruling
+jibot-code#41e2, so it has no upstream pull request. It was built on a branch
+cut from this one, not from `upstream/main`, because it extends `--since`,
+which upstream has not merged.
+
+- A manual review in a git repository ends with
+  `review: fresheyes --<provider> pass=N blocker=N substantive=N fixed=N rebutted=N oid=<40-hex>`,
+  also recorded in `status.json` as `evidence` and printed last by the
+  poller's `--result`. `oid` is HEAD at launch, resolved by the parent and
+  forwarded to a detached child as `FRESHEYES_EVIDENCE_OID`.
+- `skills/fresheyes/fresheyes-evidence.py` is the line's one home. A critical
+  bullet under the review's own `## Issues Found` is a BLOCKER, a major one
+  SUBSTANTIVE, minor and nit neither, and a FAILED review with neither counts
+  one SUBSTANTIVE: the mapping kata-repoman's review node already used
+  (jibot-code#m2ae).
+- Each review writes a findings record to
+  `<git common dir>/fresheyes/reviews/<oid>.json`. `--since <oid>` refuses
+  unless `<oid>` has a record with at least one BLOCKER. That record is the
+  signal, chosen over a marker in the fix commit's message because the
+  reviewer's output writes it and no session has to learn a convention. One
+  consequence is deliberate: a review run on another machine, before this
+  tag, or of a snapshot commit (do-it's in-pipeline passes) has no record, so
+  its delta is refused and the whole branch is reviewed instead.
+- `--fixed N`, `--rebutted N` and `--kata <issue>` fill in and post the line;
+  `--evidence` prints or posts it for a later HEAD with no review. kata is
+  called as `kata comment <issue> --body-file F --idempotency-key K --agent`,
+  `FRESHEYES_KATA_BIN` names another binary (the tests' fake).
+
 ## Making a fix
 
 ```bash
@@ -350,6 +384,9 @@ and start no real review.
 Never run `fresheyes.sh --help`, or any flag it does not know: it takes the
 flag as the review scope and launches a real review (upstream #6).
 
+All eleven files pass on macOS as of 2026-12-23 on the branch that became
+`fleet-2026.12.23` (macct: `/bin/bash` 3.2.57); the eleventh is
+`fresheyes-evidence-test.sh`. Linux was not run for this tag.
 All ten files pass on macOS as of 2026-10-28 on the merge of
 `fix/unreviewed-exit-code` for kata jibot-code#1ys6, 8ae597a (macct:
 `/bin/bash` 3.2.57, Homebrew git 2.55.0), and on Linux (Lima on macct, Ubuntu
