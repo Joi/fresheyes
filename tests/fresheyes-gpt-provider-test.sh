@@ -25,8 +25,8 @@ import sys
 
 if sys.argv[1:] == ["--version"]:
     with open(os.environ["FRESHEYES_FAKE_VERSION_PROBE"], "w", encoding="utf-8") as handle:
-        handle.write(os.environ.get("FRESHEYES_FAKE_VERSION", "0.159.1"))
-    print(f"codex-cli {os.environ.get('FRESHEYES_FAKE_VERSION', '0.159.1')}")
+        handle.write(os.environ.get("FRESHEYES_FAKE_VERSION", "0.166.0"))
+    print(f"codex-cli {os.environ.get('FRESHEYES_FAKE_VERSION', '0.166.0')}")
     raise SystemExit(0)
 
 # Like the real codex exec: when stdin is not a TTY, read it to EOF before
@@ -199,6 +199,50 @@ assert_unsupported_61_version() {
 # Above the GPT-6 floor, below the GPT-6.1 one: the case the GPT-6 arm let through.
 assert_unsupported_61_version "0.157.1"
 assert_unsupported_61_version "0.159.1-alpha.1"
+
+# GPT-6.2, the fleet default since fleet-2026.12.23.2 (jibot-code#6ha0), has
+# its own floor: the Codex catalog gives gpt-6.2-sol minimal_client_version
+# 0.166.0. A CLI that passes the GPT-6.1 floor must still be stopped here,
+# and the case runs the DEFAULT model (no override), which is the one that
+# would reach a 400 otherwise.
+assert_unsupported_62_default() {
+  local version="$1"
+  local slug="${version//[^0-9A-Za-z]/-}"
+  local stderr_file="$TEST_TMP/unsupported62-$slug-stderr.txt"
+  local status
+
+  set +e
+  PATH="$FAKE_BIN:$PATH" \
+    FRESHEYES_FAKE_ARGV="$ARGV_FILE" \
+    FRESHEYES_FAKE_VERSION="$version" \
+    FRESHEYES_FAKE_VERSION_PROBE="$VERSION_PROBE_FILE" \
+    FRESHEYES_LOG_DIR="$TEST_TMP/unsupported62-$slug-logs" \
+    FRESHEYES_GLOBAL_LOG_DIR="$TEST_TMP/unsupported62-$slug-global-logs" \
+    FRESHEYES_GPT_MODEL= \
+    FRESHEYES_MODEL= \
+    FRESHEYES_REASONING= \
+    FRESHEYES_CODEX_IGNORE_USER_CONFIG= \
+    FRESHEYES_MODE=manual \
+    timeout 30s bash "$RUNNER" --foreground --gpt --manual "Review README.md." > /dev/null 2> "$stderr_file"
+  status=$?
+  set -e
+
+  if [[ "$status" -eq 0 ]]; then
+    printf 'default GPT-6.2 review accepted unsupported Codex CLI %s\n' "$version" >&2
+    exit 1
+  fi
+  if ! grep -q 'GPT-6.2 requires Codex CLI 0.166.0 or newer' "$stderr_file"; then
+    printf 'unsupported Codex CLI failure for GPT-6.2 did not name its minimum version:\n' >&2
+    cat "$stderr_file" >&2
+    exit 1
+  fi
+}
+
+# Above the GPT-6.1 floor, below the GPT-6.2 one. The default-model runs
+# above use a fake CLI at exactly 0.166.0, which is the acceptance boundary.
+assert_unsupported_62_default "0.159.1"
+assert_unsupported_62_default "0.165.0"
+assert_unsupported_62_default "0.166.0-alpha.1"
 
 # GPT-6.3 (the fleet's Astra since jibot-code#nqpr) needs Codex CLI 0.177 or
 # newer: 0.173.0 was refused (jibot-code#m8cx). A CLI that passes the GPT-6.1

@@ -95,9 +95,10 @@ review cost ruling (kata jibot-code#g0rk). `fix/sol-review-default` set it to
 jibot-code#qbnc (kata jibot-code#m1h1), so the line now lives only on this
 branch, like the Fable line below. `fleet-2026.12.23.2` moved it to
 `gpt-6.2-sol` after the accepted trial jibot-code#wnyn (kata jibot-code#6ha0).
-GPT-6.2 has no floor of its own and falls under the GPT-6 arm (0.153.1). GPT-6.1 needs Codex CLI 0.159.1 or newer;
+GPT-6.2 needs Codex CLI 0.166.0 or newer (the Codex catalog's
+`minimal_client_version` for `gpt-6.2-sol`). GPT-6.1 needs Codex CLI 0.159.1 or newer;
 GPT-6.3 Astra needs 0.177.0 or newer (0.173.0 was refused, kata jibot-code#m8cx),
-and the runner checks both before it launches. The lookup order in `skills/fresheyes/fresheyes.sh` is
+and the runner checks all three before it launches. The lookup order in `skills/fresheyes/fresheyes.sh` is
 `FRESHEYES_GPT_MODEL`, then the older `FRESHEYES_MODEL`, then `gpt-6.2-sol`, so
 a Mac with neither variable set runs Sol, and a Mac that still sets
 `FRESHEYES_MODEL` runs whatever that names. The README's sentences about the
