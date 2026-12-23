@@ -99,8 +99,8 @@ with open(sys.argv[1], encoding="utf-8") as handle:
 
 model_index = argv.index("--model")
 actual_model = argv[model_index + 1]
-if actual_model != "gpt-6.1-sol":
-    raise SystemExit(f"expected default GPT model gpt-6.1-sol, got {actual_model!r}")
+if actual_model != "gpt-6.2-sol":
+    raise SystemExit(f"expected default GPT model gpt-6.2-sol, got {actual_model!r}")
 
 if "model_reasoning_effort=xhigh" not in argv:
     raise SystemExit(f"manual GPT review did not use xhigh reasoning: {argv!r}")
@@ -398,8 +398,8 @@ with open(sys.argv[1], encoding="utf-8") as handle:
 
 model_index = argv.index("--model")
 actual_model = argv[model_index + 1]
-if actual_model != "gpt-6.1-sol":
-    raise SystemExit(f"expected automatic GPT model gpt-6.1-sol, got {actual_model!r}")
+if actual_model != "gpt-6.2-sol":
+    raise SystemExit(f"expected automatic GPT model gpt-6.2-sol, got {actual_model!r}")
 if "model_reasoning_effort=medium" not in argv:
     raise SystemExit(f"automatic GPT review did not use medium reasoning: {argv!r}")
 if "--output-schema" not in argv or "-o" not in argv:

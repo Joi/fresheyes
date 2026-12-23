@@ -53,7 +53,7 @@ Default to a **different model family** from yourself — model diversity improv
 
 On the fleet integration branch both variables have defaults (see docs/FLEET.md), so `--local` works with neither set. A `--local` PASSED is advisory. It is never the independent review a handoff requires: on the fleet's five known-bad changes the default local model (Qwen3.8-Flash-Next on azbd3) passed four and graded real defects minor (kata jibot-code#401h). Report its verdict as advisory and run the `--gpt` or `--claude` review the handoff needs. It may write the verdict in brackets (`INDEPENDENT CODE REVIEW [FAILED]`), which the runner does not record as a verdict: read the review text.
 
-GPT reviews default to **gpt-6.1-sol**. Use Astra only when the user explicitly requests it for that review, by setting `FRESHEYES_GPT_MODEL=gpt-6.3-astra` on that invocation. Do not escalate to Astra automatically or persist that override in an unattended workflow.
+GPT reviews default to **gpt-6.2-sol**. Use Astra only when the user explicitly requests it for that review, by setting `FRESHEYES_GPT_MODEL=gpt-6.3-astra` on that invocation. Do not escalate to Astra automatically or persist that override in an unattended workflow.
 
 The provider keyword controls which model runs the review. Do NOT include it in the scope text.
 

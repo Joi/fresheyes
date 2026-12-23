@@ -42,6 +42,8 @@ port 8081, after the azbd3 cutover (kata jibot-code#zs7j), and SKILL.md says a
 `SKILL.md` to `gpt-6.3-astra`, matching `routing.toml` (kata jibot-code#m1h1).
 `fleet-2026.12.23` adds the evidence line and the delta-pass refusal (kata
 jibot-code#ws1b; see the section on them below).
+`fleet-2026.12.23.2` moves the GPT default to `gpt-6.2-sol`, matching
+`routing.toml` after the accepted trial jibot-code#wnyn (kata jibot-code#6ha0).
 
 This file exists only on the integration branch. It is not offered upstream.
 
@@ -85,16 +87,18 @@ truth is dotfiles-private `routing/routing.toml` `[review]`:
 lines in `fresheyes.sh` with those fields, so a merge that changes either line
 shows up as routing drift. Change `routing.toml` first, then this branch.
 
-The default GPT reviewer is `gpt-6.1-sol`, not upstream's `gpt-6-sol` (9997894;
+The default GPT reviewer is `gpt-6.2-sol`, not upstream's `gpt-6-sol` (9997894;
 before that `gpt-6-astra`, 2f8e2b3). The fork keeps Sol because of the fleet's
 review cost ruling (kata jibot-code#g0rk). `fix/sol-review-default` set it to
 `gpt-5.6-sol`; `fleet-2026.12.14` moved the line on the integration branch to
 `gpt-6.1-sol`, the model `routing.toml` has named since the accepted trial
 jibot-code#qbnc (kata jibot-code#m1h1), so the line now lives only on this
-branch, like the Fable line below. GPT-6.1 needs Codex CLI 0.159.1 or newer;
+branch, like the Fable line below. `fleet-2026.12.23.2` moved it to
+`gpt-6.2-sol` after the accepted trial jibot-code#wnyn (kata jibot-code#6ha0).
+GPT-6.2 has no floor of its own and falls under the GPT-6 arm (0.153.1). GPT-6.1 needs Codex CLI 0.159.1 or newer;
 GPT-6.3 Astra needs 0.177.0 or newer (0.173.0 was refused, kata jibot-code#m8cx),
 and the runner checks both before it launches. The lookup order in `skills/fresheyes/fresheyes.sh` is
-`FRESHEYES_GPT_MODEL`, then the older `FRESHEYES_MODEL`, then `gpt-6.1-sol`, so
+`FRESHEYES_GPT_MODEL`, then the older `FRESHEYES_MODEL`, then `gpt-6.2-sol`, so
 a Mac with neither variable set runs Sol, and a Mac that still sets
 `FRESHEYES_MODEL` runs whatever that names. The README's sentences about the
 default models describe upstream, not this branch. To use Astra for one
@@ -340,7 +344,7 @@ git push origin HEAD:refs/heads/feat/fleet-snapshot    # must be a fast-forward
 
 After the merge, read the default-model lines in
 `skills/fresheyes/fresheyes.sh` (`MODEL="${FRESHEYES_GPT_MODEL:-...}"`) and
-confirm the GPT default is still `gpt-6.1-sol`. An upstream change to that line
+confirm the GPT default is still `gpt-6.2-sol`. An upstream change to that line
 merges without a conflict only when it does not touch it, so a clean merge is
 not evidence.
 
