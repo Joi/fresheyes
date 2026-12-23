@@ -17,9 +17,11 @@ jibot-code#m2ae): a **critical** bullet under "## Issues Found" is a BLOCKER, a
 with no critical or major bullet still counts one SUBSTANTIVE finding, so a
 failed review never yields a clean line.
 
-Records live in <git common dir>/fresheyes/reviews/<oid>.json: shared by every
-worktree of the repository, outside the working tree, and keyed by the commit
-HEAD named when the pass was launched.
+Records live in <git common dir>/fresheyes/reviews/<oid>/<run handle>.json:
+shared by every worktree of the repository, outside the working tree, keyed by
+the commit HEAD named when the pass was launched, one file per run. The record
+with the most findings speaks for a commit. A delta refuses after another
+delta, and a second delta from the same review.
 
 Usage:
   fresheyes-evidence.py count <result-file> <passed|failed>
@@ -31,8 +33,8 @@ Usage:
       Print the evidence line for HEAD from the newest record on HEAD's
       history; on stderr, name the reviewed commit when it is not HEAD.
   fresheyes-evidence.py delta-check --since S
-      Exit 0 when S has a record with at least one BLOCKER; otherwise print
-      why on stderr and exit 3.
+      Exit 0 when S has a whole-branch record with at least one BLOCKER and no
+      delta has run from it; otherwise print why on stderr and exit 3.
 
 Every command runs in the repository under review (the current directory).
 Exit 2 is a usage error or a missing repository.
@@ -48,7 +50,9 @@ import time
 
 OID_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 COUNT_RE = re.compile(r"^[0-9]{1,6}$")
-PROVIDERS = ("gpt", "claude", "local")
+# --local is advisory and never handoff evidence (SKILL.md, jibot-code#401h):
+# the runner writes neither a line nor a record for it.
+PROVIDERS = ("gpt", "claude")
 ISSUES_HEADING = re.compile(r"^\s*#{1,6}\s*issues\s+found\s*:?\s*$", re.IGNORECASE)
 ANY_HEADING = re.compile(r"^\s*#{1,6}\s")
 RULE = re.compile(r"^\s*(-{3,}|\*{3,}|_{3,})\s*$")
@@ -59,6 +63,8 @@ BULLET = re.compile(
 # How far back `line` looks for a record. A branch reviewed and then given
 # more than this many commits needs a fresh review anyway.
 HISTORY_LIMIT = 2000
+FENCE = re.compile(r"^\s*(```|~~~)")
+_STORE = None
 
 
 def die(msg, code=2):
@@ -75,10 +81,13 @@ def git(*args):
 
 
 def store_dir():
-    out = git("rev-parse", "--path-format=absolute", "--git-common-dir")
-    if not out or not out.strip():
-        die("not inside a git repository: %s" % os.getcwd())
-    return os.path.join(out.strip(), "fresheyes", "reviews")
+    global _STORE
+    if _STORE is None:
+        out = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+        if not out or not out.strip():
+            die("not inside a git repository: %s" % os.getcwd())
+        _STORE = os.path.join(out.strip(), "fresheyes", "reviews")
+    return _STORE
 
 
 def commit_of(rev):
@@ -86,14 +95,15 @@ def commit_of(rev):
     return out.strip() if out else None
 
 
-def read_record(oid):
-    path = os.path.join(store_dir(), oid + ".json")
+def load(path, oid=None):
     try:
         with open(path, encoding="utf-8") as handle:
             rec = json.load(handle)
     except (OSError, ValueError):
         return None
-    if not isinstance(rec, dict) or rec.get("oid") != oid:
+    if not isinstance(rec, dict) or not OID_RE.match(str(rec.get("oid", ""))):
+        return None
+    if oid is not None and rec["oid"] != oid:
         return None
     for key in ("pass", "blocker", "substantive", "total_blocker", "total_substantive"):
         if not isinstance(rec.get(key), int) or rec[key] < 0:
@@ -103,19 +113,65 @@ def read_record(oid):
     return rec
 
 
+def records_of(oid):
+    """Every run's record for one commit. One file per run, so a later review
+    of the same commit (another scope, provider or worktree) never replaces an
+    earlier one."""
+    directory = os.path.join(store_dir(), oid)
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return []
+    found = [load(os.path.join(directory, name), oid) for name in names if name.endswith(".json")]
+    return [rec for rec in found if rec]
+
+
+def read_record(oid):
+    """The record that speaks for a commit: the one with the most findings, so
+    a narrower or cleaner later review cannot hide a BLOCKER an earlier one
+    found; among equals, the newest."""
+    recs = records_of(oid)
+    if not recs:
+        return None
+    return max(recs, key=lambda r: (r["total_blocker"] + r["total_substantive"],
+                                    r["total_blocker"], r.get("at", "")))
+
+
+def all_records():
+    root = store_dir()
+    try:
+        oids = [d for d in os.listdir(root) if OID_RE.match(d)]
+    except OSError:
+        return []
+    out = []
+    for oid in oids:
+        out.extend(records_of(oid))
+    return out
+
+
 def write_record(rec):
-    directory = store_dir()
+    directory = os.path.join(store_dir(), rec["oid"])
     os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".tmp-", suffix=".json")
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".tmp-", suffix=".part")
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         json.dump(rec, handle, sort_keys=True, indent=1)
         handle.write("\n")
-    os.replace(tmp, os.path.join(directory, rec["oid"] + ".json"))
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", rec.get("handle") or "run") or "run"
+    os.replace(tmp, os.path.join(directory, name + ".json"))
 
 
 def count(text, verdict):
     """(blocker, substantive) for one review's text."""
-    lines = text.splitlines()
+    # Fenced blocks are quotations: their headings and bullets are not the
+    # review's own, so they are dropped before anything is read.
+    lines = []
+    fenced = False
+    for line in text.splitlines():
+        if FENCE.match(line):
+            fenced = not fenced
+            continue
+        if not fenced:
+            lines.append(line)
     # The review's own section is the LAST such heading: the reviewer writes its
     # report after everything it read, and a quoted report sits above it.
     starts = [i for i, line in enumerate(lines) if ISSUES_HEADING.match(line)]
@@ -183,7 +239,7 @@ def cmd_finish(argv):
         die("--oid must be a full commit id, got '%s'" % oid)
     provider = opts.get("provider", "")
     if provider not in PROVIDERS:
-        die("--provider must be gpt, claude or local, got '%s'" % provider)
+        die("--provider must be gpt or claude (a --local review is advisory), got '%s'" % provider)
     verdict = opts.get("verdict", "")
     if verdict not in ("passed", "failed"):
         die("--verdict must be passed or failed, got '%s'" % verdict)
@@ -228,6 +284,17 @@ def cmd_finish(argv):
     return 0
 
 
+def default_branch():
+    """origin's default branch as a commit-ish, or None."""
+    out = git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    if out and out.strip():
+        return out.strip()
+    for ref in ("refs/remotes/origin/main", "refs/remotes/origin/master"):
+        if commit_of(ref):
+            return ref
+    return None
+
+
 def cmd_line(argv):
     opts = parse_opts(argv, ("fixed", "rebutted"))
     fixed = need_count(opts, "fixed")
@@ -239,6 +306,11 @@ def cmd_line(argv):
     for oid in history.split():
         rec = read_record(oid)
         if rec:
+            base = default_branch()
+            if oid != head and base and git("merge-base", "--is-ancestor", oid, base) is not None:
+                die("the newest recorded review on HEAD's history is of %s, which %s already "
+                    "contains: it reviewed an earlier change, not this branch. Review this "
+                    "branch first." % (oid, base), 3)
             if oid != head:
                 print("fresheyes-evidence: reviewed head %s; HEAD %s is %s commit(s) later"
                       % (oid, head, (git("rev-list", "--count", "%s..%s" % (oid, head)) or "?").strip()),
@@ -260,6 +332,17 @@ def cmd_delta_check(argv):
             "pass follows a review this fresheyes recorded in this repository (one run "
             "elsewhere, under an older fresheyes, or of a snapshot commit has no "
             "record). Run the whole-branch review instead." % since, 3)
+    if rec.get("since"):
+        die("refusing the delta pass: the review of %s (run %s) was itself a delta pass; "
+            "the review cycle runs one delta after the whole-branch review (ruling "
+            "jibot-code#41e2). Fix what it raised and post the evidence line." %
+            (since, rec.get("handle") or "unknown"), 3)
+    earlier = [r for r in all_records() if r.get("since") == since]
+    if earlier:
+        die("refusing the delta pass: a delta from %s already ran (run %s, reviewed %s); "
+            "the review cycle runs one (ruling jibot-code#41e2). Fix what it raised and "
+            "post the evidence line." % (since, earlier[0].get("handle") or "unknown",
+                                         earlier[0]["oid"]), 3)
     if rec["blocker"] == 0:
         die("refusing the delta pass: the review of %s (run %s) found no BLOCKER, so "
             "there is no blocker fix to review (ruling jibot-code#41e2). Fix or rebut "

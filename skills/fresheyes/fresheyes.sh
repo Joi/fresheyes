@@ -145,8 +145,17 @@ EVIDENCE_HELPER="$SCRIPT_DIR/fresheyes-evidence.py"
 # A rebuttal must be written down where the line is posted (the handoff gate
 # refuses rebutted>0 with no prose), and a comment may carry only one review:
 # line, so the rebuttals file must not start a line with one.
+if [[ -n "$KATA_REF" && ( "$PROVIDER" == "local" || "${FRESHEYES_PROVIDER:-}" == "local" && -z "$PROVIDER" ) ]]; then
+  echo "Error: --kata with --local: a local review is advisory and never handoff evidence; review with --gpt or --claude." >&2
+  exit 1
+fi
 if [[ -n "$KATA_REF" && "$REBUTTED_COUNT" -gt 0 && -z "$REBUTTALS_FILE" ]]; then
   echo "Error: --rebutted $REBUTTED_COUNT with --kata needs --rebuttals FILE: the rebuttals are posted under the evidence line." >&2
+  exit 1
+fi
+if [[ -n "$KATA_REF" && -n "$REBUTTALS_FILE" && -r "$REBUTTALS_FILE" ]] \
+   && ! grep -q '[^[:space:]]' "$REBUTTALS_FILE"; then
+  echo "Error: the rebuttals file holds no text: $REBUTTALS_FILE" >&2
   exit 1
 fi
 if [[ -n "$KATA_REF" && -n "$REBUTTALS_FILE" && -r "$REBUTTALS_FILE" ]] \
@@ -160,14 +169,17 @@ fi
 post_evidence() {
   local line="$1" reviewed="$2" run="$3" body key status
   body="$(mktemp "${TMPDIR:-/tmp}/fresheyes-evidence.XXXXXX")" || return 1
-  {
-    printf '%s\n' "$line"
-    printf 'Posted by fresheyes (%s); reviewed head %s.\n' "$run" "$reviewed"
-    if [[ -n "$REBUTTALS_FILE" ]]; then
-      printf '\nRebuttals:\n'
-      cat "$REBUTTALS_FILE"
-    fi
-  } > "$body"
+  # Every write is checked: a rebuttals file removed during the review must
+  # not leave a body whose generated sentence passes for the rebuttal prose.
+  if ! { printf '%s\n' "$line" &&
+         printf 'Posted by fresheyes (%s); reviewed head %s.\n' "$run" "$reviewed" &&
+         if [[ -n "$REBUTTALS_FILE" ]]; then
+           printf '\nRebuttals:\n' && cat "$REBUTTALS_FILE" && grep -q '[^[:space:]]' "$REBUTTALS_FILE"
+         fi; } > "$body" 2>/dev/null; then
+    echo "Fresh Eyes: could not write the evidence comment (is the rebuttals file still there and non-empty?); nothing was posted to $KATA_REF." >&2
+    rm -f "$body"
+    return 1
+  fi
   # The same comment twice is the same key, so a retry adds nothing.
   key="fresheyes-evidence-$(git hash-object --stdin < "$body" 2>/dev/null || date +%s)"
   set +e
@@ -805,6 +817,14 @@ launch_via_systemd_run() {
   if [[ -n "$EVIDENCE_OID" ]]; then
     setenv_args+=(--setenv "FRESHEYES_EVIDENCE_OID=$EVIDENCE_OID")
   fi
+  # kata's routing (KATA_SERVER, KATA_WORKSPACE, ...) must reach a --kata
+  # post from the unit as it would from a setsid child.
+  if [[ -n "$KATA_REF" ]]; then
+    local kvar
+    while IFS= read -r kvar; do
+      [[ -n "$kvar" && -n "${!kvar:-}" ]] && setenv_args+=(--setenv "$kvar=${!kvar}")
+    done < <(compgen -e | grep '^KATA_' || true)
+  fi
   # The unit inherits NOTHING from the caller: forward every var the child
   # needs explicitly (verified live: nvm-installed CLIs vanish otherwise).
   local var
@@ -814,7 +834,7 @@ launch_via_systemd_run() {
              FRESHEYES_LOCAL_BASE_URL FRESHEYES_LOCAL_MODEL FRESHEYES_LOCAL_PROVIDER_ID \
              FRESHEYES_REASONING FRESHEYES_CODEX_IGNORE_USER_CONFIG \
              FRESHEYES_HEARTBEAT_SECS FRESHEYES_VERSION_PROBE_TIMEOUT TMPDIR \
-             FRESHEYES_KATA_BIN KATA_HTTP_TIMEOUT \
+             FRESHEYES_KATA_BIN \
              HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy \
              ALL_PROXY SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE \
              NODE_EXTRA_CA_CERTS CURL_CA_BUNDLE \
@@ -1529,7 +1549,10 @@ FINAL_VERDICT="$(manual_verdict_from_log 2>/dev/null || true)"
 # The evidence line (kata jibot-code#ws1b): only for a review with a verdict
 # bound to this run, in a git repository. finish also writes the findings
 # record a later --since and --evidence read.
-if [[ -n "$FINAL_VERDICT" && -n "$EVIDENCE_OID" ]]; then
+if [[ "$PROVIDER" == "local" ]]; then
+  # Advisory only (SKILL.md): never a line or a record a delta could rest on.
+  :
+elif [[ -n "$FINAL_VERDICT" && -n "$EVIDENCE_OID" ]]; then
   set +e
   EVIDENCE_LINE="$(python3 "$EVIDENCE_HELPER" finish --oid "$EVIDENCE_OID" --provider "$PROVIDER" \
     --handle "$HANDLE" --result "$RESULT_PATH" --verdict "$FINAL_VERDICT" \

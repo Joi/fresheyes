@@ -72,6 +72,8 @@ if "--body-file" in args:
         body = handle.read()
 with open(os.path.join(root, "kata.calls"), "a", encoding="utf-8") as handle:
     handle.write("ARGV " + " ".join(args) + "\n" + body + "\nEND\n")
+with open(os.path.join(root, "kata.env"), "a", encoding="utf-8") as handle:
+    handle.write("KATA_SERVER=%s\n" % os.environ.get("KATA_SERVER", ""))
 if os.path.exists(os.path.join(root, "kata.fail")):
     print("daemon unreachable", file=sys.stderr)
     raise SystemExit(7)
@@ -162,6 +164,21 @@ got="$(python3 "$HELPER" count "$TEST_TMP/count.md" failed)"
 printf '## Issues Found\n- **minor** `a:1` - small\n' > "$TEST_TMP/count-failed.md"
 got="$(python3 "$HELPER" count "$TEST_TMP/count-failed.md" failed)"
 [[ "$got" == "blocker=0 substantive=1" ]] || fail "a FAILED review with no critical or major must count one SUBSTANTIVE, got '$got'"
+# A fenced excerpt after the real section neither replaces it nor ends it.
+cat > "$TEST_TMP/count-fenced.md" <<'EOF'
+## Issues Found
+- **critical** `a.txt:1` - real
+```
+## Issues Found
+- **nit** `x:1` - quoted
+---
+```
+- **major** `a.txt:2` - real, after the excerpt
+
+## Summary
+EOF
+got="$(python3 "$HELPER" count "$TEST_TMP/count-fenced.md" failed)"
+[[ "$got" == "blocker=1 substantive=1" ]] || fail "a fenced excerpt changed the count: got '$got'"
 got="$(python3 "$HELPER" count "$TEST_TMP/count-failed.md" passed)"
 [[ "$got" == "blocker=0 substantive=0" ]] || fail "a PASSED review with only minor findings counts nothing, got '$got'"
 
@@ -171,10 +188,18 @@ write_review FAILED '- **critical** `a.txt:1` - broken' '- **major** `a.txt:2` -
 run_fe full --foreground --gpt "Review a.txt."
 [[ "$status" -eq 0 ]] || { cat "$TEST_TMP/full.stderr" >&2; fail "full review exited $status"; }
 expect_line "$TEST_TMP/full.stdout" "review: fresheyes --gpt pass=1 blocker=1 substantive=1 fixed=0 rebutted=0 oid=$H1"
-[[ -s "$REPO/.git/fresheyes/reviews/$H1.json" ]] || fail "the full review wrote no findings record for $H1"
+ls "$REPO/.git/fresheyes/reviews/$H1/"*.json >/dev/null 2>&1 || fail "the full review wrote no findings record for $H1"
 grep -q "\"evidence\":\"review: fresheyes --gpt pass=1 blocker=1 substantive=1 fixed=0 rebutted=0 oid=$H1\"" \
   "$TEST_TMP"/full-logs/fresheyes-*.log.status.json || fail "status.json does not carry the evidence line"
 [[ ! -e "$TEST_TMP/kata.calls" ]] || fail "a review without --kata called kata"
+
+# A --local review is advisory: no line and no record.
+rm -rf "$REPO/.git/fresheyes"
+run_fe local --foreground --local "Review a.txt."
+[[ "$status" -eq 0 ]] || { cat "$TEST_TMP/local.stderr" >&2; fail "local review exited $status"; }
+if grep -q '^review: ' "$TEST_TMP/local.stdout"; then fail "a --local review printed an evidence line"; fi
+[[ ! -e "$REPO/.git/fresheyes" ]] || fail "a --local review wrote a findings record"
+run_fe full-again --foreground --gpt "Review a.txt."
 
 # --- 3. --kata posts the line; --fixed and --rebutted fill in its counts ---
 cat > "$TEST_TMP/rebuttals.md" <<'EOF'
@@ -230,6 +255,9 @@ expect_refusal() {  # expect_refusal <name> <needle> <args...>
 expect_refusal rebutted-no-prose "needs --rebuttals FILE" --foreground --gpt --kata proj#ab12 --rebutted 1 "Review a.txt."
 printf 'review: fresheyes --gpt pass=1\n' > "$TEST_TMP/bad-rebuttals.md"
 expect_refusal rebuttals-review-line "two evidence lines" --foreground --gpt --kata proj#ab12 --rebuttals "$TEST_TMP/bad-rebuttals.md" "Review a.txt."
+printf '  \n\t\n' > "$TEST_TMP/blank-rebuttals.md"
+expect_refusal rebuttals-blank "holds no text" --foreground --gpt --kata proj#ab12 --rebutted 1 --rebuttals "$TEST_TMP/blank-rebuttals.md" "Review a.txt."
+expect_refusal local-kata "a local review is advisory" --foreground --local --kata proj#ab12 "Review a.txt."
 expect_refusal bad-fixed "requires a whole number" --foreground --gpt --fixed x "Review a.txt."
 expect_refusal bad-kata "requires an issue reference" --foreground --gpt --kata 'proj#ab 12' "Review a.txt."
 expect_refusal kata-automatic "manual reviews only" --gpt --automatic --kata proj#ab12
@@ -263,15 +291,27 @@ run_fe delta --foreground --gpt --since "$H3" --fixed 2
 [[ -s "$TEST_TMP/last.prompt" ]] || fail "the delta after a BLOCKER never launched the reviewer"
 expect_line "$TEST_TMP/delta.stdout" "review: fresheyes --gpt pass=2 blocker=1 substantive=1 fixed=2 rebutted=0 oid=$H4"
 
-# A clean delta found no BLOCKER, so a delta after it is refused.
-H5="$(commit_change after-clean-delta)"
-expect_refusal delta-after-clean-delta "found no BLOCKER" --foreground --gpt --since "$H4"
+# One delta per whole-branch review: a second delta from H3 is refused, and so
+# is a delta from a delta (ruling jibot-code#41e2).
+H4b="$(commit_change after-delta)"
+expect_refusal delta-twice "a delta from $H3 already ran" --foreground --gpt --since "$H3"
+expect_refusal delta-of-delta "was itself a delta pass" --foreground --gpt --since "$H4"
 
-# A finding the delta raises adds to the totals of the pass it follows.
+# A finding the delta raises adds to the totals of the review it follows.
+H5="$(git -C "$REPO" rev-parse HEAD)"
+write_review FAILED '- **critical** `a.txt:1` - broken' '- **major** `a.txt:2` - wrong'
+run_fe blocker-b --foreground --gpt "Review a.txt."
+# A later, narrower review of the same commit that finds nothing does not
+# replace the record that found the BLOCKER.
+write_review PASSED
+run_fe narrow-b --foreground --gpt "Review README only."
+expect_line "$TEST_TMP/narrow-b.stdout" "review: fresheyes --gpt pass=1 blocker=0 substantive=0 fixed=0 rebutted=0 oid=$H5"
+H5b="$(commit_change blocker-fix-b)"
 write_review FAILED '- **critical** `a.txt:1` - the fix broke this'
-run_fe delta-finds --foreground --gpt --since "$H3"
-[[ "$status" -eq 0 ]] || { cat "$TEST_TMP/delta-finds.stderr" >&2; fail "delta-finds exited $status"; }
-expect_line "$TEST_TMP/delta-finds.stdout" "review: fresheyes --gpt pass=2 blocker=2 substantive=1 fixed=0 rebutted=0 oid=$H5"
+run_fe delta-finds --foreground --gpt --since "$H5"
+[[ "$status" -eq 0 ]] || { cat "$TEST_TMP/delta-finds.stderr" >&2; fail "delta-finds exited $status (a clean narrow review hid the BLOCKER?)"; }
+expect_line "$TEST_TMP/delta-finds.stdout" "review: fresheyes --gpt pass=2 blocker=2 substantive=1 fixed=0 rebutted=0 oid=$H5b"
+: "${H4b:?}"
 
 # --- 7. --evidence: the line for a later HEAD, with no review ---
 H6="$(commit_change doc-only)"
@@ -279,13 +319,13 @@ run_fe evidence --evidence --fixed 3
 [[ "$status" -eq 0 ]] || { cat "$TEST_TMP/evidence.stderr" >&2; fail "--evidence exited $status"; }
 [[ ! -e "$TEST_TMP/last.prompt" ]] || fail "--evidence launched a reviewer"
 expect_line "$TEST_TMP/evidence.stdout" "review: fresheyes --gpt pass=2 blocker=2 substantive=1 fixed=3 rebutted=0 oid=$H6"
-grep -Fq "reviewed head $H5" "$TEST_TMP/evidence.stderr" || fail "--evidence does not name the reviewed head"
+grep -Fq "reviewed head $H5b" "$TEST_TMP/evidence.stderr" || fail "--evidence does not name the reviewed head"
 rm -f "$TEST_TMP/kata.calls"
 run_fe evidence-post --evidence --fixed 2 --rebutted 1 --rebuttals "$TEST_TMP/rebuttals.md" --kata proj#ab12
 [[ "$status" -eq 0 ]] || { cat "$TEST_TMP/evidence-post.stderr" >&2; fail "--evidence --kata exited $status"; }
 grep -Fq "review: fresheyes --gpt pass=2 blocker=2 substantive=1 fixed=2 rebutted=1 oid=$H6" "$TEST_TMP/kata.calls" \
   || fail "--evidence --kata did not post the line"
-grep -Fq "reviewed head $H5" "$TEST_TMP/kata.calls" || fail "--evidence --kata does not name the reviewed head"
+grep -Fq "reviewed head $H5b" "$TEST_TMP/kata.calls" || fail "--evidence --kata does not name the reviewed head"
 : > "$TEST_TMP/kata.fail"
 run_fe evidence-post-fails --evidence --kata proj#ab12
 rm -f "$TEST_TMP/kata.fail"
@@ -302,6 +342,19 @@ status=$?
 set -e
 [[ "$status" -eq 3 ]] || fail "--evidence with no recorded review exited $status, want 3"
 grep -Fq "no fresheyes review is recorded" "$TEST_TMP/evidence-none.stderr" || fail "--evidence with no record does not say why"
+
+# A new branch forked from a reviewed commit that origin's default branch
+# already holds does not inherit that review.
+git -C "$REPO" update-ref refs/remotes/origin/main "$H6"
+git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+git -C "$REPO" checkout -q -b other "$H5b"
+commit_change unreviewed-branch-work >/dev/null
+run_fe evidence-forked --evidence
+[[ "$status" -eq 3 ]] || fail "--evidence on an unreviewed branch over a landed review exited $status, want 3"
+grep -Fq "already contains" "$TEST_TMP/evidence-forked.stderr" || fail "the forked-branch refusal does not say why"
+git -C "$REPO" checkout -q -
+git -C "$REPO" update-ref -d refs/remotes/origin/HEAD
+git -C "$REPO" update-ref -d refs/remotes/origin/main
 
 # --- 8. a detached review: the child names the parent's HEAD, and the poller hands back the line ---
 REAL_GIT="$(command -v git)"
@@ -339,7 +392,8 @@ check_detached() {
   head="$(git -C "$REPO" rev-parse HEAD)"
   rm -f "$RELEASE" "$TEST_TMP/kata.calls"
   write_review PASSED
-  RUN_DETACH="$method" run_fe "$name" --gpt --kata proj#ab12 "Review a.txt."
+  rm -f "$TEST_TMP/kata.env"
+  RUN_DETACH="$method" KATA_SERVER=http://kata.test:1 run_fe "$name" --gpt --kata proj#ab12 "Review a.txt."
   [[ "$status" -eq 0 ]] || { cat "$TEST_TMP/$name.stderr" >&2; fail "$name: launch exited $status"; }
   handle="$(sed -n 's/^FRESHPID=//p' "$TEST_TMP/$name.stdout")"
   [[ -n "$handle" ]] || fail "$name: no FRESHPID"
@@ -365,6 +419,7 @@ if record.get("evidence") != sys.argv[2] or record.get("evidence_posted") is not
     raise SystemExit("FAIL: --json evidence fields wrong: %r" % record)
 PY
   grep -Fq "$want" "$TEST_TMP/kata.calls" || fail "$name: the detached child did not post the line"
+  grep -Fxq "KATA_SERVER=http://kata.test:1" "$TEST_TMP/kata.env" || fail "$name: kata's routing did not reach the child"
 }
 
 if command -v setsid >/dev/null 2>&1; then

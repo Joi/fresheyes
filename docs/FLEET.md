@@ -279,16 +279,22 @@ which upstream has not merged.
   SUBSTANTIVE, minor and nit neither, and a FAILED review with neither counts
   one SUBSTANTIVE: the mapping kata-repoman's review node already used
   (jibot-code#m2ae).
-- Each review writes a findings record to
-  `<git common dir>/fresheyes/reviews/<oid>.json`. `--since <oid>` refuses
-  unless `<oid>` has a record with at least one BLOCKER. That record is the
+- Each `--gpt` or `--claude` review writes a findings record to
+  `<git common dir>/fresheyes/reviews/<oid>/<run handle>.json`; the run with
+  the most findings speaks for a commit, so a later narrow or clean review
+  cannot hide a BLOCKER. `--local` writes neither line nor record and refuses
+  `--kata`, because its PASSED is advisory. `--since <oid>` refuses unless
+  `<oid>` has a whole-change record with at least one BLOCKER and no delta has
+  run from it yet: one delta, as ruling jibot-code#41e2 says. That record is the
   signal, chosen over a marker in the fix commit's message because the
   reviewer's output writes it and no session has to learn a convention. One
   consequence is deliberate: a review run on another machine, before this
   tag, or of a snapshot commit (do-it's in-pipeline passes) has no record, so
   its delta is refused and the whole branch is reviewed instead.
 - `--fixed N`, `--rebutted N` and `--kata <issue>` fill in and post the line;
-  `--evidence` prints or posts it for a later HEAD with no review. kata is
+  `--evidence` prints or posts it for a later HEAD with no review, and
+  refuses when the newest recorded review is of a commit `origin`'s default
+  branch already holds. kata is
   called as `kata comment <issue> --body-file F --idempotency-key K --agent`,
   `FRESHEYES_KATA_BIN` names another binary (the tests' fake).
 
