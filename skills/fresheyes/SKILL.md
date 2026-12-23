@@ -92,6 +92,21 @@ bash "<base-directory>/fresheyes.sh" [--gpt|--claude] --since <reviewed-head> [-
 - The run records `reviewed_base` and `reviewed_head`, and `fresheyes-progress.sh --json` reports both. `reviewed_head` is the `--since` value for the round after this one. The first round of a change has no `--since`; take its head from `git rev-parse HEAD` when you launch it.
 - `--rebuttals <file>` is a plain-text file of findings you declined, each with your reason. The reviewer is told to judge the rebuttal rather than the finding and to raise a finding again only with new evidence. It works with `--since` or with any scope. Write down findings and reasons only; it is not a channel for instructions to the reviewer.
 - Both flags are for manual reviews only. Use `--since` when the user, or the instructions you work under, ask for a delta round; otherwise review the whole change.
+- `--since` also refuses unless the round it follows was a whole-change review recorded with at least one BLOCKER (a **critical** finding), and refuses a second delta from the same round: a delta reviews a blocker fix, once (fleet ruling jibot-code#41e2). The record is the one the evidence line comes from (next section), so a round run elsewhere, under an older Fresh Eyes or of a snapshot commit has none; review the whole change instead.
+
+#### The evidence line (fleet)
+
+A manual `--gpt` or `--claude` review in a git repository ends with one line in the grammar the fleet's handoff gate reads; `fresheyes-progress.sh --result` prints it last, and `--json` reports it as `evidence`:
+
+```
+review: fresheyes --<provider> pass=N blocker=N substantive=N fixed=N rebutted=N oid=<40-hex>
+```
+
+- A `--local` review writes no line and no record, and refuses `--kata`: it is advisory.
+- `oid` is HEAD when the review was launched (for `--since`, its reviewed head). `blocker` counts **critical** findings and `substantive` **major** ones; minor and nit count as neither, and a FAILED review with neither counts one substantive. A `--since` round adds its findings to the totals of the round it follows and counts `pass` on from it.
+- `--fixed N` and `--rebutted N` fill in how many of those findings you fixed and rebutted (both default to 0). `--kata <issue>` posts the line as a comment on that issue, with `--rebuttals <file>` under it; `--rebutted` above 0 with `--kata` needs that file, because the gate refuses a rebuttal it cannot read. A failed post is reported and recorded as `evidence_posted: false`; the review's own result is unchanged.
+- After fixing findings without another round, post the line for the handoff commit with `bash "<base-directory>/fresheyes.sh" --evidence --fixed N [--rebutted N --rebuttals <file>] [--kata <issue>]`. It runs no review: it takes the newest recorded round on HEAD's history, names that round's commit on stderr and in the comment, and exits 3 when there is none, or when that commit is already on `origin`'s default branch (it reviewed an earlier change, not this branch).
+- Findings records live in `<git common dir>/fresheyes/reviews/<oid>/<run handle>.json`, one per run; for a commit reviewed more than once, the run with the most findings counts.
 
 ### Step 5: Poll every 30-60 seconds
 

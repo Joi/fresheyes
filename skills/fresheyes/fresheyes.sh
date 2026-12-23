@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
 # Fresh Eyes - Independent Code Review runner
 # Usage: ./fresheyes.sh [--gpt|--claude|--local|--provider PROVIDER] [--manual|--automatic] [--foreground]
-#                       [--since COMMIT] [--rebuttals FILE] ['scope text']
+#                       [--since COMMIT] [--rebuttals FILE] [--fixed N] [--rebutted N] [--kata REF]
+#                       ['scope text']
+#        ./fresheyes.sh --evidence [--fixed N] [--rebutted N] [--rebuttals FILE] [--kata REF]
 # --local reviews through codex exec against an OpenAI-compatible server you run yourself:
 # FRESHEYES_LOCAL_BASE_URL (its /v1 base, Responses API) and FRESHEYES_LOCAL_MODEL (its model id) are required.
 # Manual mode detaches into its own session by default (prints FRESHPID=<pid>); --foreground runs synchronously.
 # --since COMMIT reviews only git diff COMMIT..HEAD (a later round after fixes) and builds the scope itself.
 # --rebuttals FILE gives the reviewer findings the caller declined earlier, with the caller's reasons.
+# A manual review in a git repository ends with the fleet's evidence line
+# (review: fresheyes --<provider> pass=N blocker=N substantive=N fixed=N rebutted=N oid=<40-hex>);
+# --fixed/--rebutted fill in its counts and --kata REF posts it as a comment on that issue.
+# --since refuses unless the review it follows was recorded with a BLOCKER (jibot-code#ws1b).
+# --evidence runs no review: it prints (and with --kata posts) the line for HEAD
+# from the newest recorded review on HEAD's history.
 
 set -euo pipefail
 
@@ -28,6 +36,12 @@ FOREGROUND=0
 # the caller declined with its reasons. Both are manual-mode only.
 SINCE=""
 REBUTTALS_FILE=""
+# Review evidence (kata jibot-code#ws1b): the counts the caller supplies for the
+# evidence line, the kata issue to post it on, and --evidence (no review).
+FIXED_COUNT="0"
+REBUTTED_COUNT="0"
+KATA_REF=""
+EVIDENCE_ONLY=0
 # Capture argv verbatim before the parse loop consumes it, so the detach re-exec
 # can relaunch with identical arguments.
 ORIG_ARGS=("$@")
@@ -91,6 +105,27 @@ while [[ $# -gt 0 ]]; do
       REBUTTALS_FILE="$2"
       shift 2
       ;;
+    --fixed|--rebutted)
+      if [[ $# -lt 2 || ! "$2" =~ ^[0-9]{1,6}$ ]]; then
+        echo "Error: $1 requires a whole number (at most six digits)." >&2
+        exit 1
+      fi
+      if [[ "$1" == "--fixed" ]]; then FIXED_COUNT="$2"; else REBUTTED_COUNT="$2"; fi
+      shift 2
+      ;;
+    --kata)
+      kata_ref_re='^([A-Za-z0-9._-]+#)?[A-Za-z0-9]+$'
+      if [[ $# -lt 2 || ! "$2" =~ $kata_ref_re ]]; then
+        echo "Error: --kata requires an issue reference such as project#abcd." >&2
+        exit 1
+      fi
+      KATA_REF="$2"
+      shift 2
+      ;;
+    --evidence)
+      EVIDENCE_ONLY=1
+      shift
+      ;;
     --)
       shift
       SCOPE_PARTS+=("$@")
@@ -102,6 +137,91 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+EVIDENCE_HELPER="$SCRIPT_DIR/fresheyes-evidence.py"
+
+# --- Review evidence (kata jibot-code#ws1b) ---
+# A rebuttal must be written down where the line is posted (the handoff gate
+# refuses rebutted>0 with no prose), and a comment may carry only one review:
+# line, so the rebuttals file must not start a line with one.
+if [[ -n "$KATA_REF" && ( "$PROVIDER" == "local" || "${FRESHEYES_PROVIDER:-}" == "local" && -z "$PROVIDER" ) ]]; then
+  echo "Error: --kata with --local: a local review is advisory and never handoff evidence; review with --gpt or --claude." >&2
+  exit 1
+fi
+if [[ -n "$KATA_REF" && "$REBUTTED_COUNT" -gt 0 && -z "$REBUTTALS_FILE" ]]; then
+  echo "Error: --rebutted $REBUTTED_COUNT with --kata needs --rebuttals FILE: the rebuttals are posted under the evidence line." >&2
+  exit 1
+fi
+if [[ -n "$KATA_REF" && -n "$REBUTTALS_FILE" && -r "$REBUTTALS_FILE" ]] \
+   && ! grep -q '[^[:space:]]' "$REBUTTALS_FILE"; then
+  echo "Error: the rebuttals file holds no text: $REBUTTALS_FILE" >&2
+  exit 1
+fi
+if [[ -n "$KATA_REF" && -n "$REBUTTALS_FILE" && -r "$REBUTTALS_FILE" ]] \
+   && grep -Eq '^[[:space:]]*review:' "$REBUTTALS_FILE"; then
+  echo "Error: the rebuttals file has a line starting 'review:'; the comment would carry two evidence lines. Reword that line." >&2
+  exit 1
+fi
+
+# post_evidence <line> <reviewed oid> <run label>: post the line, the commit it
+# was reviewed at, and the rebuttals as one kata comment. Returns kata's status.
+post_evidence() {
+  local line="$1" reviewed="$2" run="$3" body key status
+  body="$(mktemp "${TMPDIR:-/tmp}/fresheyes-evidence.XXXXXX")" || return 1
+  # Every write is checked: a rebuttals file removed during the review must
+  # not leave a body whose generated sentence passes for the rebuttal prose.
+  if ! { printf '%s\n' "$line" &&
+         printf 'Posted by fresheyes (%s); reviewed head %s.\n' "$run" "$reviewed" &&
+         if [[ -n "$REBUTTALS_FILE" ]]; then
+           printf '\nRebuttals:\n' && cat "$REBUTTALS_FILE" && grep -q '[^[:space:]]' "$REBUTTALS_FILE"
+         fi; } > "$body" 2>/dev/null; then
+    echo "Fresh Eyes: could not write the evidence comment (is the rebuttals file still there and non-empty?); nothing was posted to $KATA_REF." >&2
+    rm -f "$body"
+    return 1
+  fi
+  # The same comment twice is the same key, so a retry adds nothing.
+  key="fresheyes-evidence-$(git hash-object --stdin < "$body" 2>/dev/null || date +%s)"
+  set +e
+  KATA_HTTP_TIMEOUT="${KATA_HTTP_TIMEOUT:-30s}" "${FRESHEYES_KATA_BIN:-kata}" comment "$KATA_REF" \
+    --body-file "$body" --idempotency-key "$key" --agent >/dev/null 2>"$body.err"
+  status=$?
+  set -e
+  if [[ "$status" -ne 0 ]]; then
+    echo "Fresh Eyes: could not post the evidence line to $KATA_REF (kata exit $status): $(head -c 400 "$body.err")" >&2
+  fi
+  rm -f "$body" "$body.err"
+  return "$status"
+}
+
+if [[ "$EVIDENCE_ONLY" == "1" ]]; then
+  if [[ ${#SCOPE_PARTS[@]} -gt 0 || -n "$SINCE" ]]; then
+    echo "Error: --evidence runs no review; give it no scope text and no --since." >&2
+    exit 1
+  fi
+  if [[ -n "$REBUTTALS_FILE" && ( ! -r "$REBUTTALS_FILE" || ! -s "$REBUTTALS_FILE" ) ]]; then
+    echo "Error: cannot read the rebuttals file, or it is empty: $REBUTTALS_FILE" >&2
+    exit 1
+  fi
+  evidence_err="$(mktemp "${TMPDIR:-/tmp}/fresheyes-evidence-err.XXXXXX")"
+  set +e
+  evidence_line="$(python3 "$EVIDENCE_HELPER" line --fixed "$FIXED_COUNT" --rebutted "$REBUTTED_COUNT" 2>"$evidence_err")"
+  status=$?
+  set -e
+  cat "$evidence_err" >&2
+  reviewed_oid="$(sed -n 's/^fresheyes-evidence: reviewed head \([0-9a-f]*\);.*/\1/p' "$evidence_err")"
+  rm -f "$evidence_err"
+  if [[ "$status" -ne 0 || -z "$evidence_line" ]]; then
+    exit "$([[ "$status" -ne 0 ]] && echo "$status" || echo 1)"
+  fi
+  printf '%s\n' "$evidence_line"
+  if [[ -n "$KATA_REF" ]]; then
+    head_oid="${evidence_line##*oid=}"
+    post_evidence "$evidence_line" "${reviewed_oid:-$head_oid}" "--evidence" || exit 1
+    echo "Fresh Eyes: evidence posted to $KATA_REF." >&2
+  fi
+  exit 0
+fi
 
 # --- Resolve provider ---
 PROVIDER="${PROVIDER:-${FRESHEYES_PROVIDER:-gpt}}"
@@ -377,7 +497,6 @@ else
 fi
 
 # --- Resolve mode-specific files ---
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROMPT_FILE=""
 SCHEMA_FILE=""
 REASONING_EFFORT=""
@@ -420,6 +539,10 @@ if [[ "$MODE" != "manual" && ( -n "$SINCE" || -n "$REBUTTALS_FILE" ) ]]; then
   echo "Error: --since and --rebuttals are for manual reviews only." >&2
   exit 1
 fi
+if [[ "$MODE" != "manual" && ( -n "$KATA_REF" || "$FIXED_COUNT" != "0" || "$REBUTTED_COUNT" != "0" ) ]]; then
+  echo "Error: --kata, --fixed and --rebutted are for manual reviews only." >&2
+  exit 1
+fi
 
 REVIEWED_BASE=""
 REVIEWED_HEAD=""
@@ -450,12 +573,46 @@ if [[ -n "$SINCE" ]]; then
       echo "Error: nothing to review: HEAD ($REVIEWED_HEAD) has the same tree as --since $SINCE ($REVIEWED_BASE)." >&2
       exit 1
     fi
+    # A delta pass reviews a BLOCKER fix (ruling jibot-code#41e2). The signal
+    # is the findings record the reviewed pass wrote, not anything the caller
+    # says: no record, or a record with no BLOCKER, refuses (jibot-code#ws1b).
+    set +e
+    python3 "$EVIDENCE_HELPER" delta-check --since "$REVIEWED_BASE"
+    delta_status=$?
+    set -e
+    if [[ "$delta_status" -ne 0 ]]; then
+      exit 1
+    fi
   fi
   # Two dots, never three: BASE...HEAD diffs from the merge base and omits the
   # removal of code that existed only in the reviewed tree, which is exactly
   # what a later round exists to look at.
   SCOPE_TEXT="Review only the changes between commit $REVIEWED_BASE and commit $REVIEWED_HEAD using git diff $REVIEWED_BASE..$REVIEWED_HEAD (two dots: the difference between the two trees, including code removed since $REVIEWED_BASE). An earlier review round covered $REVIEWED_BASE. List the commits with git log $REVIEWED_BASE..$REVIEWED_HEAD. Read any other code you need for context; report a finding about code outside this diff only when this diff makes it wrong or depends on it."
 fi
+
+# The commit a manual review's evidence line names: --since's head, otherwise
+# HEAD when the review is launched (the reviewed head of the review cycle).
+# Resolved once, by the parent; a detached child takes it from the parent.
+EVIDENCE_OID=""
+if [[ "$MODE" == "manual" ]]; then
+  if [[ "${FRESHEYES_DAEMONIZED:-0}" == "1" ]]; then
+    EVIDENCE_OID="${FRESHEYES_EVIDENCE_OID:-}"
+    if [[ -n "$EVIDENCE_OID" && ! "$EVIDENCE_OID" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+      echo "Error: FRESHEYES_EVIDENCE_OID must be a full commit id." >&2
+      exit 1
+    fi
+  elif [[ -n "$REVIEWED_HEAD" ]]; then
+    EVIDENCE_OID="$REVIEWED_HEAD"
+  else
+    EVIDENCE_OID="$(git rev-parse --verify --quiet "HEAD^{commit}" 2>/dev/null || true)"
+  fi
+fi
+if [[ -n "$KATA_REF" && -z "$EVIDENCE_OID" ]]; then
+  echo "Error: --kata needs a git repository with a HEAD commit: the evidence line names the reviewed commit." >&2
+  exit 1
+fi
+EVIDENCE_LINE=""
+EVIDENCE_POSTED=""
 
 REBUTTALS_PROMPT_FILE=""
 if [[ -n "$REBUTTALS_FILE" ]]; then
@@ -568,12 +725,13 @@ write_status() {
   python3 - "$STATUS_FILE" "$state" "$PROVIDER" "$MODE" "$LOG_FILE" \
     "$exit_code" "$verdict" "${OWNER_PID:-}" "${LAUNCHED_AT_EPOCH:-}" \
     "${DETACH_METHOD:-}" "$HANDLE" "$result_handle" \
-    "${REVIEWED_BASE:-}" "${REVIEWED_HEAD:-}" <<'PY'
+    "${REVIEWED_BASE:-}" "${REVIEWED_HEAD:-}" "${EVIDENCE_LINE:-}" "${EVIDENCE_POSTED:-}" <<'PY'
 import json, os, sys, time
 
 (path, state, provider, mode, log_path,
  exit_code, verdict, owner_pid, launched_at, detach_method,
- run_handle, result_handle, reviewed_base, reviewed_head) = sys.argv[1:15]
+ run_handle, result_handle, reviewed_base, reviewed_head,
+ evidence, evidence_posted) = sys.argv[1:17]
 
 record = {}
 if os.path.exists(path):
@@ -612,6 +770,11 @@ if reviewed_base:
     record["reviewed_base"] = reviewed_base
 if reviewed_head:
     record["reviewed_head"] = reviewed_head
+# The fleet evidence line for this run, and whether --kata posted it.
+if evidence:
+    record["evidence"] = evidence
+if evidence_posted:
+    record["evidence_posted"] = evidence_posted == "true"
 
 tmp_path = f"{path}.tmp.{os.getpid()}"
 with open(tmp_path, "w", encoding="utf-8") as handle:
@@ -651,6 +814,17 @@ launch_via_systemd_run() {
     setenv_args+=(--setenv "FRESHEYES_REVIEWED_BASE=$REVIEWED_BASE"
                   --setenv "FRESHEYES_REVIEWED_HEAD=$REVIEWED_HEAD")
   fi
+  if [[ -n "$EVIDENCE_OID" ]]; then
+    setenv_args+=(--setenv "FRESHEYES_EVIDENCE_OID=$EVIDENCE_OID")
+  fi
+  # kata's routing (KATA_SERVER, KATA_WORKSPACE, ...) must reach a --kata
+  # post from the unit as it would from a setsid child.
+  if [[ -n "$KATA_REF" ]]; then
+    local kvar
+    while IFS= read -r kvar; do
+      [[ -n "$kvar" && -n "${!kvar:-}" ]] && setenv_args+=(--setenv "$kvar=${!kvar}")
+    done < <(compgen -e | grep '^KATA_' || true)
+  fi
   # The unit inherits NOTHING from the caller: forward every var the child
   # needs explicitly (verified live: nvm-installed CLIs vanish otherwise).
   local var
@@ -660,6 +834,7 @@ launch_via_systemd_run() {
              FRESHEYES_LOCAL_BASE_URL FRESHEYES_LOCAL_MODEL FRESHEYES_LOCAL_PROVIDER_ID \
              FRESHEYES_REASONING FRESHEYES_CODEX_IGNORE_USER_CONFIG \
              FRESHEYES_HEARTBEAT_SECS FRESHEYES_VERSION_PROBE_TIMEOUT TMPDIR \
+             FRESHEYES_KATA_BIN \
              HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy \
              ALL_PROXY SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE \
              NODE_EXTRA_CA_CERTS CURL_CA_BUNDLE \
@@ -749,6 +924,7 @@ if [[ "$MODE" == "manual" && "$FOREGROUND" != "1" && "${FRESHEYES_DAEMONIZED:-0}
     FRESHEYES_DAEMONIZED=1 FRESHEYES_HANDLE="$HANDLE" FRESHEYES_LOG_FILE="$LOG_FILE" \
     FRESHEYES_DETACH_METHOD="$DETACH_METHOD" \
     FRESHEYES_REVIEWED_BASE="$REVIEWED_BASE" FRESHEYES_REVIEWED_HEAD="$REVIEWED_HEAD" \
+    FRESHEYES_EVIDENCE_OID="$EVIDENCE_OID" \
     FRESHEYES_CODEX_BIN="${CODEX_BIN:-}" FRESHEYES_CLAUDE_BIN="${CLAUDE_BIN:-}" \
       setsid bash "$0" "${ORIG_ARGS[@]}" </dev/null >/dev/null 2>>"$LAUNCH_STDERR" &
   fi
@@ -1369,10 +1545,43 @@ if manual_examined_no_files; then
   echo "Fresh Eyes: unreviewed — the reviewer examined no files, so this is not a completed review. Re-run it; if it repeats, the reviewer cannot read the repository. Log: $LOG_FILE" >&2
   exit 7
 fi
-write_status "complete" "0" "$(manual_verdict_from_log 2>/dev/null || true)" || true
+FINAL_VERDICT="$(manual_verdict_from_log 2>/dev/null || true)"
+# The evidence line (kata jibot-code#ws1b): only for a review with a verdict
+# bound to this run, in a git repository. finish also writes the findings
+# record a later --since and --evidence read.
+if [[ "$PROVIDER" == "local" ]]; then
+  # Advisory only (SKILL.md): never a line or a record a delta could rest on.
+  :
+elif [[ -n "$FINAL_VERDICT" && -n "$EVIDENCE_OID" ]]; then
+  set +e
+  EVIDENCE_LINE="$(python3 "$EVIDENCE_HELPER" finish --oid "$EVIDENCE_OID" --provider "$PROVIDER" \
+    --handle "$HANDLE" --result "$RESULT_PATH" --verdict "$FINAL_VERDICT" \
+    ${REVIEWED_BASE:+--since "$REVIEWED_BASE"} \
+    --fixed "$FIXED_COUNT" --rebutted "$REBUTTED_COUNT")"
+  set -e
+  if [[ -n "$EVIDENCE_LINE" && -n "$KATA_REF" ]]; then
+    if post_evidence "$EVIDENCE_LINE" "$EVIDENCE_OID" "run $HANDLE"; then
+      EVIDENCE_POSTED="true"
+    else
+      EVIDENCE_POSTED="false"
+    fi
+  fi
+elif [[ -n "$KATA_REF" ]]; then
+  echo "Fresh Eyes: no verdict bound to this run, so no evidence line was posted to $KATA_REF." >&2
+  EVIDENCE_POSTED="false"
+fi
+write_status "complete" "0" "$FINAL_VERDICT" || true
 FINAL_STATUS_WRITTEN="1"
 
 # Output log file path AFTER review (so agents don't check it mid-stream)
 echo ""
 echo "---"
 echo "Full log: $LOG_FILE"
+if [[ -n "$EVIDENCE_LINE" ]]; then
+  echo ""
+  echo "Evidence line (post it on the issue at the handoff commit; fresheyes.sh --evidence recomputes it for a later HEAD):"
+  printf '%s\n' "$EVIDENCE_LINE"
+  if [[ "$EVIDENCE_POSTED" == "true" ]]; then
+    echo "Posted to $KATA_REF."
+  fi
+fi

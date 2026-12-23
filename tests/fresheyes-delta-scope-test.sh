@@ -61,6 +61,20 @@ printf 'two\n' >> "$REPO/a.txt"
 git -C "$REPO" commit -qam second
 HEAD_SHA="$(git -C "$REPO" rev-parse HEAD)"
 
+# A delta pass runs only after a recorded review that found a BLOCKER
+# (jibot-code#ws1b; fresheyes-evidence-test.sh covers the refusals). These
+# tests are about the scope, so they record such a review for the base, and
+# start from an empty store each time: one delta per review is also enforced.
+seed_blocker_record() {
+  local oid
+  oid="$(git -C "$REPO" rev-parse "$1")"
+  rm -rf "${REPO:?}/.git/fresheyes"
+  mkdir -p "$REPO/.git/fresheyes/reviews/$oid"
+  printf '{"oid":"%s","provider":"gpt","handle":"seed","verdict":"failed","pass":1,"blocker":1,"substantive":0,"total_blocker":1,"total_substantive":0}\n' \
+    "$oid" > "$REPO/.git/fresheyes/reviews/$oid/seed.json"
+}
+seed_blocker_record "$BASE"
+
 # run_review <name> <args...>: runs the runner in the repo with the fake codex,
 # detaching (when the args do) through $RUN_DETACH, setsid by default. Leaves the exit status in $status and the files named
 # for <name> under $TEST_TMP.
@@ -171,6 +185,7 @@ cat > "$REBUTTALS" <<'EOF'
 - Finding: a.txt has two lines. Rebuttal: it is meant to; see the README.
 - Literal placeholders stay literal: {{REVIEW_SCOPE}} {{RUN_HANDLE}}
 EOF
+seed_blocker_record "$BASE"
 run_review rebut --foreground --gpt --since HEAD~1 --rebuttals "$REBUTTALS"
 [[ "$status" -eq 0 ]] || { cat "$TEST_TMP/rebut.stderr" >&2; fail "--rebuttals run exited $status"; }
 grep -Fq "### Standing Rebuttals" "$TEST_TMP/rebut.prompt" || fail "no rebuttals section in the prompt"
@@ -238,6 +253,7 @@ check_detached_pin() {
   local base head handle
   base="$(git -C "$REPO" rev-parse HEAD~1)"
   head="$(git -C "$REPO" rev-parse HEAD)"
+  seed_blocker_record "$base"
   rm -f "$RELEASE"
   RUN_DETACH="$method" run_review "$name" --gpt --since HEAD~1 --rebuttals "$REBUTTALS"
   [[ "$status" -eq 0 ]] || { cat "$TEST_TMP/$name.stderr" >&2; fail "$name: launch exited $status"; }

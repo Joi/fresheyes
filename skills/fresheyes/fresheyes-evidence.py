@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""Review evidence for the fleet's review cycle (kata jibot-code#ws1b).
+
+The fleet's handoff gate reads one line per kata issue:
+
+    review: fresheyes --<provider> pass=N blocker=N substantive=N fixed=N rebutted=N oid=<40-hex>
+
+This file is the one place fresheyes writes that line, so no session needs to
+know its grammar. It also keeps a findings record per reviewed commit, and a
+delta pass (--since) reads the record of the pass it follows: a delta runs only
+after a pass that found a BLOCKER, with commits since it (ruling
+jibot-code#41e2: "one delta pass only when a BLOCKER fix changed behaviour").
+
+Severity mapping, the fleet's existing one (kata-repoman's review node,
+jibot-code#m2ae): a **critical** bullet under "## Issues Found" is a BLOCKER, a
+**major** bullet is SUBSTANTIVE, minor and nit are neither. A FAILED review
+with no critical or major bullet still counts one SUBSTANTIVE finding, so a
+failed review never yields a clean line.
+
+Records live in <git common dir>/fresheyes/reviews/<oid>/<run handle>.json:
+shared by every worktree of the repository, outside the working tree, keyed by
+the commit HEAD named when the pass was launched, one file per run. The record
+with the most findings speaks for a commit. A delta refuses after another
+delta, and a second delta from the same review.
+
+Usage:
+  fresheyes-evidence.py count <result-file> <passed|failed>
+      Print "blocker=N substantive=N" for one review result.
+  fresheyes-evidence.py finish --oid O --provider P --handle H --result F
+                               --verdict V [--since S] --fixed N --rebutted N
+      Count the result, write the record for O and print the evidence line.
+  fresheyes-evidence.py line --fixed N --rebutted N
+      Print the evidence line for HEAD from the newest record on HEAD's
+      history; on stderr, name the reviewed commit when it is not HEAD.
+  fresheyes-evidence.py delta-check --since S
+      Exit 0 when S has a whole-branch record with at least one BLOCKER and no
+      delta has run from it; otherwise print why on stderr and exit 3.
+
+Every command runs in the repository under review (the current directory).
+Exit 2 is a usage error or a missing repository.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+OID_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
+COUNT_RE = re.compile(r"^[0-9]{1,6}$")
+# --local is advisory and never handoff evidence (SKILL.md, jibot-code#401h):
+# the runner writes neither a line nor a record for it.
+PROVIDERS = ("gpt", "claude")
+ISSUES_HEADING = re.compile(r"^\s*#{1,6}\s*issues\s+found\s*:?\s*$", re.IGNORECASE)
+ANY_HEADING = re.compile(r"^\s*#{1,6}\s")
+RULE = re.compile(r"^\s*(-{3,}|\*{3,}|_{3,})\s*$")
+BULLET = re.compile(
+    r"^\s*(?:[-*+]|\d+[.)])\s+(?:\*\*|__)?\[?(critical|major|minor|nit)\]?(?:\*\*|__)?\b",
+    re.IGNORECASE,
+)
+# How far back `line` looks for a record. A branch reviewed and then given
+# more than this many commits needs a fresh review anyway.
+HISTORY_LIMIT = 2000
+FENCE = re.compile(r"^\s*(```|~~~)")
+_STORE = None
+
+
+def die(msg, code=2):
+    print("fresheyes-evidence: %s" % msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def git(*args):
+    proc = subprocess.run(["git", *args], stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, text=True)
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
+def store_dir():
+    global _STORE
+    if _STORE is None:
+        out = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+        if not out or not out.strip():
+            die("not inside a git repository: %s" % os.getcwd())
+        _STORE = os.path.join(out.strip(), "fresheyes", "reviews")
+    return _STORE
+
+
+def commit_of(rev):
+    out = git("rev-parse", "--verify", "--quiet", rev + "^{commit}")
+    return out.strip() if out else None
+
+
+def load(path, oid=None):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            rec = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(rec, dict) or not OID_RE.match(str(rec.get("oid", ""))):
+        return None
+    if oid is not None and rec["oid"] != oid:
+        return None
+    for key in ("pass", "blocker", "substantive", "total_blocker", "total_substantive"):
+        if not isinstance(rec.get(key), int) or rec[key] < 0:
+            return None
+    if rec.get("provider") not in PROVIDERS:
+        return None
+    return rec
+
+
+def records_of(oid):
+    """Every run's record for one commit. One file per run, so a later review
+    of the same commit (another scope, provider or worktree) never replaces an
+    earlier one."""
+    directory = os.path.join(store_dir(), oid)
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return []
+    found = [load(os.path.join(directory, name), oid) for name in names if name.endswith(".json")]
+    return [rec for rec in found if rec]
+
+
+def read_record(oid):
+    """The record that speaks for a commit: the one with the most findings, so
+    a narrower or cleaner later review cannot hide a BLOCKER an earlier one
+    found; among equals, the newest."""
+    recs = records_of(oid)
+    if not recs:
+        return None
+    return max(recs, key=lambda r: (r["total_blocker"] + r["total_substantive"],
+                                    r["total_blocker"], r.get("at", "")))
+
+
+def all_records():
+    root = store_dir()
+    try:
+        oids = [d for d in os.listdir(root) if OID_RE.match(d)]
+    except OSError:
+        return []
+    out = []
+    for oid in oids:
+        out.extend(records_of(oid))
+    return out
+
+
+def write_record(rec):
+    directory = os.path.join(store_dir(), rec["oid"])
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".tmp-", suffix=".part")
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(rec, handle, sort_keys=True, indent=1)
+        handle.write("\n")
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", rec.get("handle") or "run") or "run"
+    os.replace(tmp, os.path.join(directory, name + ".json"))
+
+
+def count(text, verdict):
+    """(blocker, substantive) for one review's text."""
+    # Fenced blocks are quotations: their headings and bullets are not the
+    # review's own, so they are dropped before anything is read.
+    lines = []
+    fenced = False
+    for line in text.splitlines():
+        if FENCE.match(line):
+            fenced = not fenced
+            continue
+        if not fenced:
+            lines.append(line)
+    # The review's own section is the LAST such heading: the reviewer writes its
+    # report after everything it read, and a quoted report sits above it.
+    starts = [i for i, line in enumerate(lines) if ISSUES_HEADING.match(line)]
+    blocker = substantive = 0
+    if starts:
+        for line in lines[starts[-1] + 1:]:
+            if ANY_HEADING.match(line) or RULE.match(line):
+                break
+            match = BULLET.match(line)
+            if not match:
+                continue
+            severity = match.group(1).lower()
+            if severity == "critical":
+                blocker += 1
+            elif severity == "major":
+                substantive += 1
+    if verdict == "failed" and blocker + substantive == 0:
+        substantive = 1
+    return blocker, substantive
+
+
+def evidence_line(rec, oid, fixed, rebutted):
+    return ("review: fresheyes --%s pass=%d blocker=%d substantive=%d fixed=%d "
+            "rebutted=%d oid=%s" % (rec["provider"], rec["pass"], rec["total_blocker"],
+                                    rec["total_substantive"], fixed, rebutted, oid))
+
+
+def parse_opts(argv, names):
+    opts = {}
+    i = 0
+    while i < len(argv):
+        key = argv[i]
+        if not key.startswith("--") or key[2:] not in names or i + 1 >= len(argv):
+            die("unexpected argument: %s" % key)
+        opts[key[2:]] = argv[i + 1]
+        i += 2
+    return opts
+
+
+def need_count(opts, name):
+    value = opts.get(name, "0")
+    if not COUNT_RE.match(value):
+        die("--%s must be a whole number of at most six digits, got '%s'" % (name, value))
+    return int(value)
+
+
+def cmd_count(argv):
+    if len(argv) != 2 or argv[1] not in ("passed", "failed"):
+        die("usage: count <result-file> <passed|failed>")
+    try:
+        with open(argv[0], encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except OSError as exc:
+        die("cannot read %s: %s" % (argv[0], exc))
+    blocker, substantive = count(text, argv[1])
+    print("blocker=%d substantive=%d" % (blocker, substantive))
+    return 0
+
+
+def cmd_finish(argv):
+    opts = parse_opts(argv, ("oid", "provider", "handle", "result", "verdict",
+                             "since", "fixed", "rebutted"))
+    oid = opts.get("oid", "")
+    if not OID_RE.match(oid):
+        die("--oid must be a full commit id, got '%s'" % oid)
+    provider = opts.get("provider", "")
+    if provider not in PROVIDERS:
+        die("--provider must be gpt or claude (a --local review is advisory), got '%s'" % provider)
+    verdict = opts.get("verdict", "")
+    if verdict not in ("passed", "failed"):
+        die("--verdict must be passed or failed, got '%s'" % verdict)
+    since = opts.get("since", "")
+    if since and not OID_RE.match(since):
+        die("--since must be a full commit id, got '%s'" % since)
+    fixed = need_count(opts, "fixed")
+    rebutted = need_count(opts, "rebutted")
+    try:
+        with open(opts.get("result", ""), encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except OSError as exc:
+        die("cannot read the result: %s" % exc)
+    blocker, substantive = count(text, verdict)
+    rec = {
+        "oid": oid,
+        "provider": provider,
+        "handle": opts.get("handle", ""),
+        "verdict": verdict,
+        "blocker": blocker,
+        "substantive": substantive,
+        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    if since:
+        prior = read_record(since)
+        rec["since"] = since
+        rec["pass"] = (prior["pass"] if prior else 1) + 1
+        rec["total_blocker"] = (prior["total_blocker"] if prior else 0) + blocker
+        rec["total_substantive"] = (prior["total_substantive"] if prior else 0) + substantive
+    else:
+        rec["pass"] = 1
+        rec["total_blocker"] = blocker
+        rec["total_substantive"] = substantive
+    try:
+        write_record(rec)
+    except OSError as exc:
+        # The line is still right for this run; only a later delta or --evidence
+        # loses its record.
+        print("fresheyes-evidence: could not write the findings record: %s" % exc,
+              file=sys.stderr)
+    print(evidence_line(rec, oid, fixed, rebutted))
+    return 0
+
+
+def default_branch():
+    """origin's default branch as a commit-ish, or None."""
+    out = git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    if out and out.strip():
+        return out.strip()
+    for ref in ("refs/remotes/origin/main", "refs/remotes/origin/master"):
+        if commit_of(ref):
+            return ref
+    return None
+
+
+def cmd_line(argv):
+    opts = parse_opts(argv, ("fixed", "rebutted"))
+    fixed = need_count(opts, "fixed")
+    rebutted = need_count(opts, "rebutted")
+    head = commit_of("HEAD")
+    if not head:
+        die("no HEAD commit in %s" % os.getcwd())
+    history = git("rev-list", "--max-count=%d" % HISTORY_LIMIT, head) or ""
+    for oid in history.split():
+        rec = read_record(oid)
+        if rec:
+            base = default_branch()
+            if oid != head and base and git("merge-base", "--is-ancestor", oid, base) is not None:
+                die("the newest recorded review on HEAD's history is of %s, which %s already "
+                    "contains: it reviewed an earlier change, not this branch. Review this "
+                    "branch first." % (oid, base), 3)
+            if oid != head:
+                print("fresheyes-evidence: reviewed head %s; HEAD %s is %s commit(s) later"
+                      % (oid, head, (git("rev-list", "--count", "%s..%s" % (oid, head)) or "?").strip()),
+                      file=sys.stderr)
+            print(evidence_line(rec, head, fixed, rebutted))
+            return 0
+    die("no fresheyes review is recorded for HEAD or the %d commits before it; "
+        "run a review first" % (HISTORY_LIMIT - 1), 3)
+
+
+def cmd_delta_check(argv):
+    opts = parse_opts(argv, ("since",))
+    since = opts.get("since", "")
+    if not OID_RE.match(since):
+        die("--since must be a full commit id, got '%s'" % since)
+    rec = read_record(since)
+    if rec is None:
+        die("refusing the delta pass: no fresheyes review is recorded for %s. A delta "
+            "pass follows a review this fresheyes recorded in this repository (one run "
+            "elsewhere, under an older fresheyes, or of a snapshot commit has no "
+            "record). Run the whole-branch review instead." % since, 3)
+    if rec.get("since"):
+        die("refusing the delta pass: the review of %s (run %s) was itself a delta pass; "
+            "the review cycle runs one delta after the whole-branch review (ruling "
+            "jibot-code#41e2). Fix what it raised and post the evidence line." %
+            (since, rec.get("handle") or "unknown"), 3)
+    earlier = [r for r in all_records() if r.get("since") == since]
+    if earlier:
+        die("refusing the delta pass: a delta from %s already ran (run %s, reviewed %s); "
+            "the review cycle runs one (ruling jibot-code#41e2). Fix what it raised and "
+            "post the evidence line." % (since, earlier[0].get("handle") or "unknown",
+                                         earlier[0]["oid"]), 3)
+    if rec["blocker"] == 0:
+        die("refusing the delta pass: the review of %s (run %s) found no BLOCKER, so "
+            "there is no blocker fix to review (ruling jibot-code#41e2). Fix or rebut "
+            "its SUBSTANTIVE findings and post the evidence line: fresheyes.sh "
+            "--evidence --fixed N [--rebutted N --rebuttals FILE] [--kata REF]."
+            % (since, rec.get("handle") or "unknown"), 3)
+    return 0
+
+
+def main():
+    if len(sys.argv) < 2:
+        die("usage: count|finish|line|delta-check ...")
+    command, argv = sys.argv[1], sys.argv[2:]
+    handlers = {"count": cmd_count, "finish": cmd_finish, "line": cmd_line,
+                "delta-check": cmd_delta_check}
+    if command not in handlers:
+        die("unknown command: %s" % command)
+    return handlers[command](argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
