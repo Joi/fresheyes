@@ -494,6 +494,130 @@ git -C "$REPO" commit -qam reindented
 run_fe rb4-evidence --evidence
 [[ "$status" -eq 3 ]] || fail "--evidence over a re-indented re-application exited $status, want 3"
 
+# Review findings on the patch-id match (jibot-code#fxse, run
+# 20261224-231759-a069b9). Records are written with the helper's finish
+# command; `line` runs the helper directly.
+rec_for() {  # rec_for <oid> <PASSED|FAILED> [bullets...]: record one review of <oid>
+  local oid="$1" verdict="$2"
+  shift 2
+  write_review "$verdict" "$@"
+  (cd "$REPO" && python3 "$HELPER" finish --oid "$oid" --provider gpt --handle "h-$oid-$verdict" \
+    --result "$TEST_TMP/review.md" --verdict "$(printf '%s' "$verdict" | tr 'A-Z' 'a-z')") >/dev/null
+}
+line_in() {  # line_in <dir> <name>: the helper's line in <dir>; status in $status
+  set +e
+  (cd "$1" && python3 "$HELPER" line) >"$TEST_TMP/$2.stdout" 2>"$TEST_TMP/$2.stderr"
+  status=$?
+  set -e
+}
+fresh_repo() {  # fresh_repo <name>: a repo with a.txt and b.txt on main, origin/main at it
+  REPO="$TEST_TMP/$1"
+  mkdir -p "$REPO"
+  git -C "$REPO" init -q
+  git -C "$REPO" config user.email test@example.com
+  git -C "$REPO" config user.name test
+  printf 'one\n' > "$REPO/a.txt"
+  printf 'bee\n' > "$REPO/b.txt"
+  git -C "$REPO" add a.txt b.txt
+  git -C "$REPO" commit -qm base
+  git -C "$REPO" branch -q -M main
+  git -C "$REPO" update-ref refs/remotes/origin/main HEAD
+  git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+}
+move_main() {  # move_main: a commit to b.txt on main, origin/main follows
+  git -C "$REPO" checkout -q main
+  printf 'moved %s\n' "$RANDOM" >> "$REPO/b.txt"
+  git -C "$REPO" commit -qam main-moves
+  git -C "$REPO" update-ref refs/remotes/origin/main HEAD
+}
+
+# A review landed on origin/main is not reused through a stale origin/HEAD
+# (origin/master) that does not hold it.
+fresh_repo landed-repo
+git -C "$REPO" update-ref refs/remotes/origin/master HEAD
+git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
+LD_BASE="$(git -C "$REPO" rev-parse HEAD)"
+LD_R="$(commit_change landed-change)"
+rec_for "$LD_R" PASSED
+git -C "$REPO" update-ref refs/remotes/origin/main "$LD_R"
+git -C "$REPO" checkout -q -b reapply "$LD_BASE"
+printf 'unrelated\n' >> "$REPO/b.txt"
+git -C "$REPO" commit -qam unrelated-first
+git -C "$REPO" update-ref refs/remotes/origin/master HEAD
+commit_change landed-change >/dev/null
+line_in "$REPO" landed
+[[ "$status" -eq 3 ]] || fail "a review origin/main holds was reused through a stale origin/master (exit $status): $(cat "$TEST_TMP/landed.stderr")"
+
+# The same edit in the other of two identical blocks: the patch ids agree, the
+# change does not.
+fresh_repo blocks-repo
+blk='c1\nc2\nc3\nTARGET\nc4\nc5\nc6\n'
+printf "$blk$blk" > "$REPO/a.txt"
+git -C "$REPO" commit -qam blocks
+git -C "$REPO" update-ref refs/remotes/origin/main HEAD
+BK_BASE="$(git -C "$REPO" rev-parse HEAD)"
+git -C "$REPO" checkout -q -b first
+awk 'BEGIN{n=0} /^TARGET$/{n++; if(n==1){print "EDITED"; next}} {print}' "$REPO/a.txt" > "$REPO/a.tmp" && mv "$REPO/a.tmp" "$REPO/a.txt"
+git -C "$REPO" commit -qam edit-first
+BK_R="$(git -C "$REPO" rev-parse HEAD)"
+rec_for "$BK_R" PASSED
+move_main
+BK_M="$(git -C "$REPO" rev-parse HEAD)"
+git -C "$REPO" checkout -q -b second "$BK_M"
+awk 'BEGIN{n=0} /^TARGET$/{n++; if(n==2){print "EDITED"; next}} {print}' "$REPO/a.txt" > "$REPO/a.tmp" && mv "$REPO/a.tmp" "$REPO/a.txt"
+git -C "$REPO" commit -qam edit-second
+[[ "$(git -C "$REPO" diff-tree -p "$BK_BASE" "$BK_R" | git patch-id --verbatim | cut -d' ' -f1)" == \
+   "$(git -C "$REPO" diff-tree -p "$BK_M" HEAD | git patch-id --verbatim | cut -d' ' -f1)" ]] \
+  || fail "blocks case: the fixture's patch ids differ, so it tests nothing"
+line_in "$REPO" blocks
+[[ "$status" -eq 3 ]] || fail "an edit to the other identical block was matched (exit $status)"
+git -C "$REPO" checkout -q -b first-rebased "$BK_M"
+git -C "$REPO" cherry-pick "$BK_R" >/dev/null
+line_in "$REPO" blocks-control
+[[ "$status" -eq 0 ]] || fail "blocks control: the same block's rebase did not match (exit $status): $(cat "$TEST_TMP/blocks-control.stderr")"
+
+# diff.relative from a subdirectory does not narrow the comparison.
+fresh_repo relative-repo
+mkdir -p "$REPO/sub"
+printf 'x\n' > "$REPO/sub/x.txt"
+git -C "$REPO" add sub/x.txt
+git -C "$REPO" commit -qm sub
+git -C "$REPO" update-ref refs/remotes/origin/main HEAD
+git -C "$REPO" checkout -q -b rel
+printf 'sub change\n' >> "$REPO/sub/x.txt"
+printf 'top change\n' >> "$REPO/a.txt"
+git -C "$REPO" commit -qam rel-change
+RL_R="$(git -C "$REPO" rev-parse HEAD)"
+rec_for "$RL_R" PASSED
+move_main
+git -C "$REPO" checkout -q -b rel2
+printf 'sub change\n' >> "$REPO/sub/x.txt"
+printf 'other top change\n' >> "$REPO/a.txt"
+git -C "$REPO" commit -qam rel2-change
+git -C "$REPO" config diff.relative true
+line_in "$REPO/sub" relative
+[[ "$status" -eq 3 ]] || fail "diff.relative from a subdirectory matched a different change (exit $status)"
+
+# Two reviews of the same change: the one with a BLOCKER speaks, whichever oid
+# sorts first.
+fresh_repo two-repo
+TW_BASE="$(git -C "$REPO" rev-parse HEAD)"
+git -C "$REPO" checkout -q -b clean
+TW_A="$(commit_change twin-change)"
+git -C "$REPO" checkout -q -b blocked "$TW_BASE"
+printf 'twin-change\n' >> "$REPO/a.txt"
+git -C "$REPO" commit -qam "twin change, another message"
+TW_B="$(git -C "$REPO" rev-parse HEAD)"
+[[ "$TW_A" != "$TW_B" ]] || fail "two-review case: the two commits are one"
+rec_for "$TW_A" PASSED
+rec_for "$TW_B" FAILED "- **critical** a blocker"
+move_main
+git -C "$REPO" checkout -q -b twin-rebased
+git -C "$REPO" cherry-pick "$TW_A" >/dev/null
+line_in "$REPO" twins
+[[ "$status" -eq 0 ]] || fail "two-review case exited $status: $(cat "$TEST_TMP/twins.stderr")"
+grep -Fq "blocker=1" "$TEST_TMP/twins.stdout" || fail "a clean review hid an equivalent blocker review: $(cat "$TEST_TMP/twins.stdout")"
+
 REPO="$MAIN_REPO"
 
 # --- 8. a detached review: the child names the parent's HEAD, and the poller hands back the line ---

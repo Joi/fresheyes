@@ -322,14 +322,19 @@ which upstream has not merged.
   exists, but none of the three resolves, it refuses (exit 3), as it does on
   a `merge-base` error. When no record on HEAD's history is this branch's,
   because a rebase moved the reviewed head off it, `--evidence` takes a
-  record of a commit no default-branch candidate holds whose whole change
-  (`git diff --binary` from its merge base with that candidate, through
-  `git patch-id --verbatim`, which keeps whitespace) equals the change of
-  HEAD or of a branch commit above HEAD's merge base, the newest such commit
-  winning (jibot-code#fxse). Only an exact match counts: a rebase whose
-  conflict resolution changed the code, or a re-application with other
-  indentation, is refused (exit 3). stderr and the posted comment name the
-  original reviewed head and the commit that matched it. kata is
+  record of a commit that none of the default-branch candidates holds. Its
+  whole change (`git diff-tree -p --binary` from its merge base with a
+  candidate, through `git patch-id --verbatim`, which keeps whitespace) must
+  equal the change of HEAD or of a branch commit above HEAD's merge base,
+  and replaying it onto HEAD's merge base with `git merge-tree` must give
+  that commit's tree exactly, because a patch id ignores where a hunk sits.
+  The newest matching commit wins; among records that match it, the one
+  with the most findings (jibot-code#fxse). A rebase whose conflict
+  resolution changed the code, a re-application with other indentation or
+  in another identical block is refused (exit 3). stderr and the posted
+  comment name the original reviewed head and the commit that matched it.
+  A record carries no review scope, so a narrow review transfers as it
+  would on HEAD's own history. kata is
   called as `kata comment <issue> --body-file F --idempotency-key K --agent`,
   `FRESHEYES_KATA_BIN` names another binary (the tests' fake).
 

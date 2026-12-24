@@ -312,12 +312,14 @@ def landed_bases():
 
 def patch_id(base, oid):
     """The patch id of the whole change from base to oid, or None when git
-    cannot say or the change is empty. --verbatim keeps whitespace (an
-    indentation change is a change) and --binary hashes binary contents, not
-    the "Binary files differ" line."""
+    cannot say or the change is empty. diff-tree is plumbing, so diff.relative,
+    external diff drivers, textconv and color in the user's config do not
+    narrow or rewrite it; --binary hashes binary contents, not the "Binary
+    files differ" line; --verbatim keeps whitespace (an indentation change is a
+    change). A patch id ignores where a hunk sits, so it only nominates a
+    match: same_change() decides."""
     diff = subprocess.run(
-        ["git", "diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv",
-         "--no-renames", base, oid],
+        ["git", "diff-tree", "-r", "-p", "--binary", "--no-renames", base, oid],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     if diff.returncode != 0 or not diff.stdout.strip():
         return None
@@ -332,44 +334,64 @@ def merge_base(a, b):
     return out.strip() if out and out.strip() else None
 
 
+def same_change(oid_base, oid, head_base, commit):
+    """True when replaying the reviewed change (oid_base..oid) onto head_base
+    without a conflict gives exactly commit's tree: the branch commit is that
+    change, at the same places, and nothing else."""
+    out = git("merge-tree", "--write-tree", "--no-messages",
+              "--merge-base=%s" % oid_base, head_base, oid)
+    want = (git("rev-parse", "--verify", "--quiet", commit + "^{tree}") or "").strip()
+    # git() is None on a nonzero exit, so a conflicted replay never matches.
+    return bool(out and want) and out.split()[0] == want
+
+
 def rebased_match(head, history, bases):
     """(record, reviewed oid, matching commit) for a review of this branch's
     change before a rebase moved it off HEAD's history, else None
-    (jibot-code#fxse). A record matches when the whole change it reviewed,
-    from its merge base with origin's default branch, has the same patch id as
-    the whole change of HEAD, or of a commit on HEAD's history above HEAD's
-    merge base, from that merge base. Only an exact match counts: a rebase
-    whose conflict resolution changed the code changes the patch id."""
+    (jibot-code#fxse). A record is eligible only when no default-branch
+    candidate holds its commit (and git can say so for each). It matches when
+    the whole change it reviewed, from its merge base with a candidate, has the
+    same patch id as the whole change of HEAD, or of a commit on HEAD's history
+    above HEAD's merge base, from that merge base, and replaying the reviewed
+    change onto HEAD's merge base gives that commit's tree exactly. The newest
+    matching commit wins; among records that match it, the one with the most
+    findings, as read_record() rules for one commit."""
     on_history = set(history)
+    eligible = []
+    for oid in sorted({rec["oid"] for rec in all_records()}):
+        if oid in on_history or not commit_of(oid):
+            continue
+        # 1 from every candidate: none holds it. 0 is a landed review, and an
+        # error cannot show it is this branch's.
+        if all(git_status("merge-base", "--is-ancestor", oid, base) == 1 for base in bases):
+            eligible.append(oid)
+    if not eligible:
+        return None
     for base in bases:
         head_base = merge_base(head, base)
         if not head_base:
             continue
-        above = (git("rev-list", "--max-count=%d" % HISTORY_LIMIT,
-                     "%s..%s" % (head_base, head)) or "").split()
-        wanted = {}
-        for commit in above:  # newest first: the latest match wins
-            pid = patch_id(head_base, commit)
-            if pid and pid not in wanted:
-                wanted[pid] = commit
-        if not wanted:
-            continue
-        best = None
-        for oid in sorted({rec["oid"] for rec in all_records()}):
-            if oid in on_history or not commit_of(oid):
-                continue
-            if git_status("merge-base", "--is-ancestor", oid, base) != 1:
-                continue  # landed, or cannot tell: never this branch's review
+        nominated = {}
+        for oid in eligible:
             oid_base = merge_base(oid, base)
             pid = patch_id(oid_base, oid) if oid_base else None
-            if pid not in wanted:
-                continue
-            commit = wanted[pid]
-            rank = above.index(commit)
-            if best is None or rank < best[0]:
-                best = (rank, oid, commit)
-        if best:
-            return read_record(best[1]), best[1], best[2]
+            if pid:
+                nominated.setdefault(pid, []).append((oid_base, oid))
+        if not nominated:
+            continue
+        above = (git("rev-list", "--max-count=%d" % HISTORY_LIMIT,
+                     "%s..%s" % (head_base, head)) or "").split()
+        for commit in above:  # newest first: the latest match wins
+            pid = patch_id(head_base, commit)
+            matched = [oid for oid_base, oid in nominated.get(pid, [])
+                       if same_change(oid_base, oid, head_base, commit)]
+            recs = [(read_record(oid), oid) for oid in matched]
+            recs = [(rec, oid) for rec, oid in recs if rec]
+            if recs:
+                rec, oid = max(recs, key=lambda pair: (
+                    pair[0]["total_blocker"] + pair[0]["total_substantive"],
+                    pair[0]["total_blocker"], pair[0].get("at", "")))
+                return rec, oid, commit
     return None
 
 
