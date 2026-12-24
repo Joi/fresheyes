@@ -17,6 +17,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# shellcheck source=lib/store-guard.sh
+source "$ROOT_DIR/tests/lib/store-guard.sh"
+store_guard_begin
+
 cat > "$FAKE_BIN/codex" <<'PY'
 #!/usr/bin/env python3
 import json
@@ -921,4 +925,5 @@ for expected in (
         raise SystemExit(f"fleet --local default did not pass {expected!r}: {argv!r}")
 PY
 
+store_guard_check
 printf 'fresheyes-gpt-provider tests passed\n'

@@ -415,6 +415,14 @@ done
 [ "$failed" -eq 0 ]    # the loop's own status says nothing; this line does
 ```
 
+The four files that run `fresheyes.sh` with a fake provider (the Claude and
+GPT provider tests, detach and handle-binding) run it from a directory that is
+in no git repository, through `tests/lib/store-guard.sh`, and each fails at its
+end if the checkout's own `fresheyes/reviews` store gained a record from one
+of its runs. Before that, each run of the loop left 31 zero-finding records on
+HEAD, and `--evidence` read them ahead of the real review (jibot-code#a6xk,
+jibot-code#fxse).
+
 A file's exit status alone is not evidence that it ran. Nine of the ten files
 set an EXIT trap that removes their temp directory, and when bash 3.2 meets a
 syntax error it runs that trap and exits with the trap's status, 0, having run

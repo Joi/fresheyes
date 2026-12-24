@@ -23,6 +23,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# shellcheck source=lib/store-guard.sh
+source "$ROOT_DIR/tests/lib/store-guard.sh"
+store_guard_begin
+
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
   exit 1
@@ -917,4 +921,5 @@ test_fable_5_1_override_accepts_exact_minimum
 test_fable_5_override_keeps_its_own_gate
 test_claude_specific_model_override_wins
 
+store_guard_check
 printf 'fresheyes-claude-provider tests passed\n'

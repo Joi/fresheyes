@@ -16,6 +16,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# shellcheck source=lib/store-guard.sh
+source "$ROOT_DIR/tests/lib/store-guard.sh"
+store_guard_begin
+
 fail() {
   printf 'FAIL: %s\n' "$1" >&2
   exit 1
@@ -722,4 +726,5 @@ test_bus_absent_probe_falls_back_to_setsid
 test_parent_launching_write_fails_loud
 test_progress_read_only_all_states
 
+store_guard_check
 printf 'fresheyes-detach tests passed\n'

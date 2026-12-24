@@ -35,6 +35,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# shellcheck source=lib/store-guard.sh
+source "$ROOT_DIR/tests/lib/store-guard.sh"
+store_guard_begin
+
 PRIOR_HANDLE="20260101-000000-aaaaaa"
 LEAK="PRIOR-RUN-FINDING"
 
@@ -903,4 +907,5 @@ run_progress locator-repoint-automatic --result "$AUTO_CALLER"
 assert_no_leak "a locator repointed at an automatic run must not deliver its result"
 assert_equals "$STATUS" "6" "automatic locator repoint exit status"
 
+store_guard_check
 printf 'fresheyes-handle-binding tests passed\n'
