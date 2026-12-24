@@ -223,15 +223,20 @@ if [[ -n "$KATA_REF" && -n "$REBUTTALS_FILE" && -r "$REBUTTALS_FILE" ]] \
   exit 1
 fi
 
-# post_evidence <line> <reviewed oid> <run label>: post the line, the commit it
-# was reviewed at, and the rebuttals as one kata comment. Returns kata's status.
+# post_evidence <line> <reviewed oid> <run label> [matched commit]: post the
+# line, the commit it was reviewed at (and, after a rebase, the commit on HEAD's
+# history whose change matched it by patch id), and the rebuttals as one kata
+# comment. Returns kata's status.
 post_evidence() {
-  local line="$1" reviewed="$2" run="$3" body key status
+  local line="$1" reviewed="$2" run="$3" matched="${4:-}" body key status
   body="$(mktemp "${TMPDIR:-/tmp}/fresheyes-evidence.XXXXXX")" || return 1
   # Every write is checked: a rebuttals file removed during the review must
   # not leave a body whose generated sentence passes for the rebuttal prose.
   if ! { printf '%s\n' "$line" &&
          printf 'Posted by fresheyes (%s); reviewed head %s.\n' "$run" "$reviewed" &&
+         if [[ -n "$matched" ]]; then
+           printf 'The reviewed head is not on HEAD'"'"'s history; its change matches %s by patch id (rebased).\n' "$matched"
+         fi &&
          if [[ -n "$REBUTTALS_FILE" ]]; then
            printf '\nRebuttals:\n' && cat "$REBUTTALS_FILE" && grep -q '[^[:space:]]' "$REBUTTALS_FILE"
          fi; } > "$body" 2>/dev/null; then
@@ -269,6 +274,7 @@ if [[ "$EVIDENCE_ONLY" == "1" ]]; then
   set -e
   cat "$evidence_err" >&2
   reviewed_oid="$(sed -n 's/^fresheyes-evidence: reviewed head \([0-9a-f]*\);.*/\1/p' "$evidence_err")"
+  matched_oid="$(sed -n 's/^fresheyes-evidence: patch-id match \([0-9a-f]*\)$/\1/p' "$evidence_err")"
   rm -f "$evidence_err"
   if [[ "$status" -ne 0 || -z "$evidence_line" ]]; then
     exit "$([[ "$status" -ne 0 ]] && echo "$status" || echo 1)"
@@ -276,7 +282,7 @@ if [[ "$EVIDENCE_ONLY" == "1" ]]; then
   printf '%s\n' "$evidence_line"
   if [[ -n "$KATA_REF" ]]; then
     head_oid="${evidence_line##*oid=}"
-    post_evidence "$evidence_line" "${reviewed_oid:-$head_oid}" "--evidence" || exit 1
+    post_evidence "$evidence_line" "${reviewed_oid:-$head_oid}" "--evidence" "$matched_oid" || exit 1
     echo "Fresh Eyes: evidence posted to $KATA_REF." >&2
   fi
   exit 0

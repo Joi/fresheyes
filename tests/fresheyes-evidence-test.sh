@@ -410,6 +410,92 @@ git -C "$REPO" checkout -q -
 git -C "$REPO" symbolic-ref --delete refs/remotes/origin/HEAD
 git -C "$REPO" update-ref -d refs/remotes/origin/main
 
+# A branch reviewed and then rebased onto a moved origin/main (jibot-code#fxse):
+# the reviewed commit left HEAD's history, so --evidence matches the record by
+# the patch id of the whole change from each side's merge base. Only an exact
+# match counts.
+MAIN_REPO="$REPO"
+REPO="$TEST_TMP/rebase-repo"
+mkdir -p "$REPO"
+git -C "$REPO" init -q
+git -C "$REPO" config user.email test@example.com
+git -C "$REPO" config user.name test
+printf 'one\n' > "$REPO/a.txt"
+printf 'bee\n' > "$REPO/b.txt"
+git -C "$REPO" add a.txt b.txt
+git -C "$REPO" commit -qm base
+RB_BASE="$(git -C "$REPO" rev-parse HEAD)"
+git -C "$REPO" branch -q -M main
+git -C "$REPO" update-ref refs/remotes/origin/main "$RB_BASE"
+git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+git -C "$REPO" checkout -q -b feat
+RB_F1="$(commit_change feat-change)"
+write_review FAILED "- **major** a substantive finding"
+run_fe rb-review --foreground --gpt "Review a.txt."
+[[ "$status" -eq 0 ]] || { cat "$TEST_TMP/rb-review.stderr" >&2; fail "rebase case: the review exited $status"; }
+RB_F2="$(commit_change fix-after-review)"
+# origin/main moves with a change to another file, and the branch is rebased
+# onto it without a conflict.
+git -C "$REPO" checkout -q main
+printf 'bee two\n' >> "$REPO/b.txt"
+git -C "$REPO" commit -qam main-moves
+RB_M1="$(git -C "$REPO" rev-parse HEAD)"
+git -C "$REPO" update-ref refs/remotes/origin/main "$RB_M1"
+git -C "$REPO" checkout -q feat
+git -C "$REPO" rebase -q main
+RB_HEAD="$(git -C "$REPO" rev-parse HEAD)"
+[[ "$RB_HEAD" != "$RB_F2" ]] || fail "rebase case: the rebase did not move HEAD"
+git -C "$REPO" merge-base --is-ancestor "$RB_F1" HEAD && fail "rebase case: the reviewed commit is still on HEAD's history"
+rm -f "$TEST_TMP/kata.calls"
+run_fe rb-evidence --evidence --fixed 1 --kata proj#ab12
+[[ "$status" -eq 0 ]] || { cat "$TEST_TMP/rb-evidence.stderr" >&2; fail "--evidence on a cleanly rebased branch exited $status, want 0"; }
+expect_line "$TEST_TMP/rb-evidence.stdout" "review: fresheyes --gpt pass=1 blocker=0 substantive=1 fixed=1 rebutted=0 oid=$RB_HEAD"
+RB_F1_NEW="$(git -C "$REPO" rev-parse HEAD~1)"
+grep -Fq "reviewed head $RB_F1; not on HEAD's history, but its change matches $RB_F1_NEW's by patch id" "$TEST_TMP/rb-evidence.stderr" \
+  || fail "--evidence after a rebase does not name the reviewed head and its match: $(cat "$TEST_TMP/rb-evidence.stderr")"
+grep -Fq "reviewed head $RB_F1." "$TEST_TMP/kata.calls" || fail "the posted comment does not name the original reviewed head"
+grep -Fq "matches $RB_F1_NEW by patch id (rebased)" "$TEST_TMP/kata.calls" || fail "the posted comment does not name the patch-id match"
+
+# A rebase whose conflict resolution changed the code: the change is not the
+# one reviewed, so --evidence refuses.
+git -C "$REPO" checkout -q -b feat2 "$RB_BASE"
+sed 's/^one$/one-feat/' "$REPO/a.txt" > "$REPO/a.tmp" && mv "$REPO/a.tmp" "$REPO/a.txt"
+git -C "$REPO" commit -qam feat2-change
+write_review PASSED
+run_fe rb2-review --foreground --gpt "Review a.txt."
+[[ "$status" -eq 0 ]] || { cat "$TEST_TMP/rb2-review.stderr" >&2; fail "conflict case: the review exited $status"; }
+git -C "$REPO" checkout -q main
+sed 's/^one$/one-main/' "$REPO/a.txt" > "$REPO/a.tmp" && mv "$REPO/a.tmp" "$REPO/a.txt"
+git -C "$REPO" commit -qam main-conflicts
+git -C "$REPO" update-ref refs/remotes/origin/main "$(git -C "$REPO" rev-parse HEAD)"
+git -C "$REPO" checkout -q feat2
+set +e
+git -C "$REPO" rebase -q main >/dev/null 2>&1
+set -e
+printf 'one-feat-main\n' > "$REPO/a.txt"
+git -C "$REPO" add a.txt
+GIT_EDITOR=true git -C "$REPO" rebase --continue >/dev/null 2>&1 || fail "conflict case: rebase --continue failed"
+run_fe rb2-evidence --evidence
+[[ "$status" -eq 3 ]] || fail "--evidence after a rebase with a changed resolution exited $status, want 3"
+grep -Fq "no fresheyes review is recorded" "$TEST_TMP/rb2-evidence.stderr" \
+  || fail "the changed-resolution refusal does not say why: $(cat "$TEST_TMP/rb2-evidence.stderr")"
+[[ ! -s "$TEST_TMP/rb2-evidence.stdout" ]] || fail "--evidence after a changed resolution printed a line"
+
+# The same change re-applied on the moved base matches (the control); with
+# different indentation it is a different change: the patch id keeps whitespace.
+git -C "$REPO" checkout -q -b feat3 "$RB_M1"
+printf 'feat-change\n' >> "$REPO/a.txt"
+git -C "$REPO" commit -qam reapplied
+run_fe rb3-control --evidence
+[[ "$status" -eq 0 ]] || fail "--evidence over an identical re-application exited $status, want 0: $(cat "$TEST_TMP/rb3-control.stderr")"
+git -C "$REPO" checkout -q -b feat4 "$RB_M1"
+printf '  feat-change\n' >> "$REPO/a.txt"
+git -C "$REPO" commit -qam reindented
+run_fe rb4-evidence --evidence
+[[ "$status" -eq 3 ]] || fail "--evidence over a re-indented re-application exited $status, want 3"
+
+REPO="$MAIN_REPO"
+
 # --- 8. a detached review: the child names the parent's HEAD, and the poller hands back the line ---
 REAL_GIT="$(command -v git)"
 RELEASE="$TEST_TMP/release-child-git"

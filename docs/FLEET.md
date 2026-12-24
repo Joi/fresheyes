@@ -54,6 +54,10 @@ upstream since; it merges cleanly into `upstream/main` too.
 own inputs (kata jibot-code#9s8v): it checks every resolving candidate for
 the default branch, refuses when origin is known but none resolves, and
 refuses on a `git merge-base` error instead of passing.
+`fleet-2026.12.24.4` lets `--evidence` find a rebased branch's own review
+(kata jibot-code#fxse): with no unlanded record on HEAD's history, it accepts
+a record whose whole change has the same patch id as HEAD's or an earlier
+branch commit's, and names both commits.
 
 This file exists only on the integration branch. It is not offered upstream.
 
@@ -316,9 +320,16 @@ which upstream has not merged.
   (jibot-code#9s8v), and an unpruned `origin/master` can still resolve after
   the remote moved to `main`. When origin is configured, or `origin/HEAD`
   exists, but none of the three resolves, it refuses (exit 3), as it does on
-  a `merge-base` error. A rebased branch whose reviewed head left its history
-  finds no record of its own and is refused too; review it again
-  (jibot-code#fxse would match it by patch-id). kata is
+  a `merge-base` error. When no record on HEAD's history is this branch's,
+  because a rebase moved the reviewed head off it, `--evidence` takes a
+  record of a commit no default-branch candidate holds whose whole change
+  (`git diff --binary` from its merge base with that candidate, through
+  `git patch-id --verbatim`, which keeps whitespace) equals the change of
+  HEAD or of a branch commit above HEAD's merge base, the newest such commit
+  winning (jibot-code#fxse). Only an exact match counts: a rebase whose
+  conflict resolution changed the code, or a re-application with other
+  indentation, is refused (exit 3). stderr and the posted comment name the
+  original reviewed head and the commit that matched it. kata is
   called as `kata comment <issue> --body-file F --idempotency-key K --agent`,
   `FRESHEYES_KATA_BIN` names another binary (the tests' fake).
 

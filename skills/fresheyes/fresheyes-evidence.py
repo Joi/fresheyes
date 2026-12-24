@@ -31,7 +31,9 @@ Usage:
       Count the result, write the record for O and print the evidence line.
   fresheyes-evidence.py line --fixed N --rebutted N
       Print the evidence line for HEAD from the newest record on HEAD's
-      history; on stderr, name the reviewed commit when it is not HEAD.
+      history; on stderr, name the reviewed commit when it is not HEAD. With
+      none there that origin's default branch lacks, accept a record whose
+      whole change matches a branch commit's by patch id (a rebase).
   fresheyes-evidence.py delta-check --since S
       Exit 0 when S has a whole-branch record with at least one BLOCKER and no
       delta has run from it; otherwise print why on stderr and exit 3.
@@ -308,6 +310,69 @@ def landed_bases():
     return bases, known
 
 
+def patch_id(base, oid):
+    """The patch id of the whole change from base to oid, or None when git
+    cannot say or the change is empty. --verbatim keeps whitespace (an
+    indentation change is a change) and --binary hashes binary contents, not
+    the "Binary files differ" line."""
+    diff = subprocess.run(
+        ["git", "diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv",
+         "--no-renames", base, oid],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if diff.returncode != 0 or not diff.stdout.strip():
+        return None
+    pid = subprocess.run(["git", "patch-id", "--verbatim"], input=diff.stdout,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    fields = pid.stdout.split() if pid.returncode == 0 else []
+    return fields[0].decode("ascii", "replace") if fields else None
+
+
+def merge_base(a, b):
+    out = git("merge-base", a, b)
+    return out.strip() if out and out.strip() else None
+
+
+def rebased_match(head, history, bases):
+    """(record, reviewed oid, matching commit) for a review of this branch's
+    change before a rebase moved it off HEAD's history, else None
+    (jibot-code#fxse). A record matches when the whole change it reviewed,
+    from its merge base with origin's default branch, has the same patch id as
+    the whole change of HEAD, or of a commit on HEAD's history above HEAD's
+    merge base, from that merge base. Only an exact match counts: a rebase
+    whose conflict resolution changed the code changes the patch id."""
+    on_history = set(history)
+    for base in bases:
+        head_base = merge_base(head, base)
+        if not head_base:
+            continue
+        above = (git("rev-list", "--max-count=%d" % HISTORY_LIMIT,
+                     "%s..%s" % (head_base, head)) or "").split()
+        wanted = {}
+        for commit in above:  # newest first: the latest match wins
+            pid = patch_id(head_base, commit)
+            if pid and pid not in wanted:
+                wanted[pid] = commit
+        if not wanted:
+            continue
+        best = None
+        for oid in sorted({rec["oid"] for rec in all_records()}):
+            if oid in on_history or not commit_of(oid):
+                continue
+            if git_status("merge-base", "--is-ancestor", oid, base) != 1:
+                continue  # landed, or cannot tell: never this branch's review
+            oid_base = merge_base(oid, base)
+            pid = patch_id(oid_base, oid) if oid_base else None
+            if pid not in wanted:
+                continue
+            commit = wanted[pid]
+            rank = above.index(commit)
+            if best is None or rank < best[0]:
+                best = (rank, oid, commit)
+        if best:
+            return read_record(best[1]), best[1], best[2]
+    return None
+
+
 def cmd_line(argv):
     opts = parse_opts(argv, ("fixed", "rebutted"))
     fixed = need_count(opts, "fixed")
@@ -315,36 +380,59 @@ def cmd_line(argv):
     head = commit_of("HEAD")
     if not head:
         die("no HEAD commit in %s" % os.getcwd())
-    history = git("rev-list", "--max-count=%d" % HISTORY_LIMIT, head) or ""
-    for oid in history.split():
+    history = (git("rev-list", "--max-count=%d" % HISTORY_LIMIT, head) or "").split()
+    found = None
+    for oid in history:
         rec = read_record(oid)
         if rec:
-            if oid != head:
-                bases, known = landed_bases()
-                if known and not bases:
-                    die("origin is configured but none of origin/HEAD, origin/main and "
-                        "origin/master resolves, so it cannot tell whether %s has already "
-                        "landed; fetch origin and retry." % oid, 3)
-                for base in bases:
-                    # 0: base contains oid; 1: it does not; anything else is an
-                    # error, and an error cannot show the review is this branch's.
-                    status = git_status("merge-base", "--is-ancestor", oid, base)
-                    if status == 0:
-                        die("the newest recorded review on HEAD's history is of %s, which %s "
-                            "already contains: it reviewed an earlier change, not this branch. "
-                            "Review this branch first." % (oid, base), 3)
-                    if status != 1:
-                        die("could not tell whether %s already contains the reviewed commit %s "
-                            "(git merge-base exited %d); refusing to post evidence that may be "
-                            "an earlier change's." % (base, oid, status), 3)
-            if oid != head:
-                print("fresheyes-evidence: reviewed head %s; HEAD %s is %s commit(s) later"
-                      % (oid, head, (git("rev-list", "--count", "%s..%s" % (oid, head)) or "?").strip()),
-                      file=sys.stderr)
+            found = (oid, rec)
+            break
+    refusal = None
+    if found and found[0] == head:
+        print(evidence_line(found[1], head, fixed, rebutted))
+        return 0
+    bases, known = landed_bases()
+    if found:
+        oid, rec = found
+        if known and not bases:
+            die("origin is configured but none of origin/HEAD, origin/main and "
+                "origin/master resolves, so it cannot tell whether %s has already "
+                "landed; fetch origin and retry." % oid, 3)
+        for base in bases:
+            # 0: base contains oid; 1: it does not; anything else is an
+            # error, and an error cannot show the review is this branch's.
+            status = git_status("merge-base", "--is-ancestor", oid, base)
+            if status == 0:
+                refusal = ("the newest recorded review on HEAD's history is of %s, which %s "
+                           "already contains: it reviewed an earlier change, not this branch. "
+                           "Review this branch first." % (oid, base))
+                break
+            if status != 1:
+                die("could not tell whether %s already contains the reviewed commit %s "
+                    "(git merge-base exited %d); refusing to post evidence that may be "
+                    "an earlier change's." % (base, oid, status), 3)
+        if refusal is None:
+            print("fresheyes-evidence: reviewed head %s; HEAD %s is %s commit(s) later"
+                  % (oid, head, (git("rev-list", "--count", "%s..%s" % (oid, head)) or "?").strip()),
+                  file=sys.stderr)
             print(evidence_line(rec, head, fixed, rebutted))
             return 0
-    die("no fresheyes review is recorded for HEAD or the %d commits before it; "
-        "run a review first" % (HISTORY_LIMIT - 1), 3)
+    else:
+        refusal = ("no fresheyes review is recorded for HEAD or the %d commits before it; "
+                   "run a review first" % (HISTORY_LIMIT - 1))
+    # No review of this branch on HEAD's history: a rebase may have moved the
+    # reviewed commit off it (jibot-code#fxse).
+    match = rebased_match(head, history, bases)
+    if match:
+        rec, oid, commit = match
+        later = (git("rev-list", "--count", "%s..%s" % (commit, head)) or "?").strip()
+        print("fresheyes-evidence: reviewed head %s; not on HEAD's history, but its change "
+              "matches %s's by patch id (a rebase); HEAD %s is %s commit(s) later"
+              % (oid, commit, head, later), file=sys.stderr)
+        print("fresheyes-evidence: patch-id match %s" % commit, file=sys.stderr)
+        print(evidence_line(rec, head, fixed, rebutted))
+        return 0
+    die(refusal, 3)
 
 
 def cmd_delta_check(argv):
