@@ -45,9 +45,9 @@ jibot-code#ws1b; see the section on them below).
 `fleet-2026.12.23.2` moves the GPT default to `gpt-6.2-sol`, matching
 `routing.toml` after the accepted trial jibot-code#wnyn (kata jibot-code#6ha0).
 `fleet-2026.12.24` adds `fix/skill-caller-notes` (kata jibot-code#1h0p):
-three caller notes at the end of `SKILL.md`'s Common Mistakes (a truncated
-review is not a pass, check a reviewer's runtime claim before acting on it,
-keep composed procedures out of a document under review). The branch is cut
+two caller notes at the end of `SKILL.md`'s Common Mistakes (check a
+reviewer's runtime claim before acting on it, keep composed procedures out of
+a document under review). The branch is cut
 from 9997894, the merge base, because the integration branch has not taken
 upstream since; it merges cleanly into `upstream/main` too.
 
