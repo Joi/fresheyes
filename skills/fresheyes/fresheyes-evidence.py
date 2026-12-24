@@ -316,10 +316,12 @@ def patch_id(base, oid):
     external diff drivers, textconv and color in the user's config do not
     narrow or rewrite it; --binary hashes binary contents, not the "Binary
     files differ" line; --verbatim keeps whitespace (an indentation change is a
-    change). A patch id ignores where a hunk sits, so it only nominates a
-    match: same_change() decides."""
+    change). -U0 leaves out context lines, so a clean rebase over a nearby
+    edit in the same file keeps its patch id. A patch id ignores where a hunk
+    sits and what surrounds it, so it only nominates a match: same_change()
+    decides."""
     diff = subprocess.run(
-        ["git", "diff-tree", "-r", "-p", "--binary", "--no-renames", base, oid],
+        ["git", "diff-tree", "-r", "-p", "-U0", "--binary", "--no-renames", base, oid],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     if diff.returncode != 0 or not diff.stdout.strip():
         return None
@@ -352,7 +354,7 @@ def rebased_match(head, history, bases):
     candidate holds its commit (and git can say so for each). It matches when
     the whole change it reviewed, from its merge base with a candidate, has the
     same patch id as the whole change of HEAD, or of a commit on HEAD's history
-    above HEAD's merge base, from that merge base, and replaying the reviewed
+    that no candidate holds, from HEAD's merge base, and replaying the reviewed
     change onto HEAD's merge base gives that commit's tree exactly. The newest
     matching commit wins; among records that match it, the one with the most
     findings, as read_record() rules for one commit."""
@@ -379,8 +381,10 @@ def rebased_match(head, history, bases):
                 nominated.setdefault(pid, []).append((oid_base, oid))
         if not nominated:
             continue
-        above = (git("rev-list", "--max-count=%d" % HISTORY_LIMIT,
-                     "%s..%s" % (head_base, head)) or "").split()
+        # Branch commits only: none a default-branch candidate holds, so a
+        # squash of the reviewed change that already landed is never matched.
+        above = (git("rev-list", "--max-count=%d" % HISTORY_LIMIT, head, "^" + head_base,
+                     *["^" + b for b in bases]) or "").split()
         for commit in above:  # newest first: the latest match wins
             pid = patch_id(head_base, commit)
             matched = [oid for oid_base, oid in nominated.get(pid, [])

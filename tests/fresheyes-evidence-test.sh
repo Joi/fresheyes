@@ -618,6 +618,47 @@ line_in "$REPO" twins
 [[ "$status" -eq 0 ]] || fail "two-review case exited $status: $(cat "$TEST_TMP/twins.stderr")"
 grep -Fq "blocker=1" "$TEST_TMP/twins.stdout" || fail "a clean review hid an equivalent blocker review: $(cat "$TEST_TMP/twins.stdout")"
 
+# A squash of the reviewed change that landed on origin/main is not matched
+# through a stale origin/master that predates it (fresheyes --gpt run
+# 20261224-232937-40fed2).
+fresh_repo squash-repo
+SQ_BASE="$(git -C "$REPO" rev-parse HEAD)"
+git -C "$REPO" update-ref refs/remotes/origin/master "$SQ_BASE"
+git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
+git -C "$REPO" checkout -q -b sq-feat
+SQ_R="$(commit_change squash-change)"
+rec_for "$SQ_R" FAILED "- **major** a finding"
+git -C "$REPO" checkout -q main
+printf 'squash-change\n' >> "$REPO/a.txt"
+git -C "$REPO" commit -qam "squash of sq-feat"
+git -C "$REPO" update-ref refs/remotes/origin/main HEAD
+git -C "$REPO" checkout -q -b after-squash
+printf 'new work\n' >> "$REPO/b.txt"
+git -C "$REPO" commit -qam new-work
+line_in "$REPO" squash
+[[ "$status" -eq 3 ]] || fail "a landed squash of a reviewed change was matched through a stale origin/master (exit $status): $(cat "$TEST_TMP/squash.stderr")"
+
+# A clean rebase over a nearby edit in the same file changes the diff's
+# context lines, not the change: it matches.
+fresh_repo context-repo
+printf 'l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n' > "$REPO/a.txt"
+git -C "$REPO" commit -qam lines
+git -C "$REPO" update-ref refs/remotes/origin/main HEAD
+git -C "$REPO" checkout -q -b ctx
+sed 's/^l5$/l5-branch/' "$REPO/a.txt" > "$REPO/a.tmp" && mv "$REPO/a.tmp" "$REPO/a.txt"
+git -C "$REPO" commit -qam ctx-change
+CX_R="$(git -C "$REPO" rev-parse HEAD)"
+rec_for "$CX_R" PASSED
+git -C "$REPO" checkout -q main
+sed 's/^l2$/l2-main/' "$REPO/a.txt" > "$REPO/a.tmp" && mv "$REPO/a.tmp" "$REPO/a.txt"
+git -C "$REPO" commit -qam main-near
+git -C "$REPO" update-ref refs/remotes/origin/main HEAD
+git -C "$REPO" checkout -q ctx
+git -C "$REPO" rebase -q main
+line_in "$REPO" context
+[[ "$status" -eq 0 ]] || fail "a clean rebase over a nearby same-file edit was refused (exit $status): $(cat "$TEST_TMP/context.stderr")"
+grep -Fq "reviewed head $CX_R" "$TEST_TMP/context.stderr" || fail "the same-file rebase does not name the reviewed head"
+
 REPO="$MAIN_REPO"
 
 # --- 8. a detached review: the child names the parent's HEAD, and the poller hands back the line ---

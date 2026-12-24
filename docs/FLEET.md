@@ -323,10 +323,11 @@ which upstream has not merged.
   a `merge-base` error. When no record on HEAD's history is this branch's,
   because a rebase moved the reviewed head off it, `--evidence` takes a
   record of a commit that none of the default-branch candidates holds. Its
-  whole change (`git diff-tree -p --binary` from its merge base with a
-  candidate, through `git patch-id --verbatim`, which keeps whitespace) must
-  equal the change of HEAD or of a branch commit above HEAD's merge base,
-  and replaying it onto HEAD's merge base with `git merge-tree` must give
+  whole change (`git diff-tree -p -U0 --binary` from its merge base with a
+  candidate, through `git patch-id --verbatim`, which keeps whitespace; no
+  context lines, so a clean rebase over a nearby edit keeps it) must equal
+  the change of HEAD or of a branch commit that no candidate holds (so a
+  landed squash of the change is never matched), and replaying it onto HEAD's merge base with `git merge-tree` must give
   that commit's tree exactly, because a patch id ignores where a hunk sits.
   The newest matching commit wins; among records that match it, the one
   with the most findings (jibot-code#fxse). A rebase whose conflict
