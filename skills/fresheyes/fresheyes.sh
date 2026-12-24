@@ -702,6 +702,16 @@ if [[ "$MODE" == "manual" && -n "$EVIDENCE_OID" && -z "$SINCE" && "$PROVIDER" !=
       exit 1
     fi
   else
+    # The scope asks for a fetch before the diff: run it here, before the range
+    # is frozen, so the range is taken from the ref the caller meant. A fetch
+    # that fails (offline) leaves the local ref, and says so.
+    if [[ "$SCOPE_TEXT" == *" using git fetch origin && git diff "* ]]; then
+      fetch_cmd=(git -c credential.interactive=false fetch --quiet origin)
+      command -v timeout >/dev/null 2>&1 && fetch_cmd=(timeout 120 "${fetch_cmd[@]}")
+      if ! GIT_TERMINAL_PROMPT=0 "${fetch_cmd[@]}" </dev/null >/dev/null 2>&1; then
+        echo "Fresh Eyes: git fetch origin failed; the review range is taken from the local copy of the branch it names." >&2
+      fi
+    fi
     range_out="$(python3 "$EVIDENCE_HELPER" scope-range "$EVIDENCE_OID" "$SCOPE_TEXT" 2>/dev/null || true)"
     if [[ -n "$range_out" ]]; then
       RANGE_BASE="${range_out%% *}"
@@ -711,7 +721,7 @@ if [[ "$MODE" == "manual" && -n "$EVIDENCE_OID" && -z "$SINCE" && "$PROVIDER" !=
     fi
   fi
   if [[ -n "$RANGE_BASE" ]]; then
-    SCOPE_TEXT="Review the changes between $RANGE_REF and this branch: every change from commit $RANGE_BASE (the merge base of $RANGE_REF and this branch) to commit $EVIDENCE_OID, using git diff $RANGE_BASE..$EVIDENCE_OID. List the commits with git log $RANGE_BASE..$EVIDENCE_OID. Read any other code you need for context."
+    SCOPE_TEXT="Review the changes between $RANGE_REF and this branch: every change from commit $RANGE_BASE (the merge base of $RANGE_REF and this branch) to commit $EVIDENCE_OID, using git diff --no-relative $RANGE_BASE..$EVIDENCE_OID (--no-relative: the whole repository, whatever diff.relative says). List the commits with git log $RANGE_BASE..$EVIDENCE_OID. Read any other code you need for context."
   fi
 fi
 EVIDENCE_LINE=""

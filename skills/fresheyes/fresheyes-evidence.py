@@ -301,6 +301,8 @@ def cmd_finish(argv):
         # one; a delta after a narrower review stays narrow.
         target = coverage_target()
         prior = prior_record(since, target)
+        if prior:
+            rec["since_handle"] = prior.get("handle") or ""
         if prior and not_covering(prior, target) is None:
             rec["range_base"] = prior["range_base"]
             if prior.get("range_ref"):
@@ -363,33 +365,38 @@ def landed_bases():
 
 
 def coverage_target():
-    """(refs, problem): the refs a review's range must start on to cover the
-    branch, or why none can be measured (jibot-code#nc0c). A configured
-    fresheyes.baseRef is the one branch this repository lands on, so it alone
-    decides, and one that does not resolve fails every check. Otherwise each
-    default-branch candidate counts. With no origin and no baseRef there is
-    nothing to measure, and both are empty."""
+    """(ref, problem): the one branch this repository lands on, or why there
+    is none to measure against (jibot-code#nc0c). git config fresheyes.baseRef
+    when set; otherwise the first of origin/HEAD's target, origin/main and
+    origin/master that resolves, so a stale retained ref cannot stand in for
+    the real one. With none, nothing can show a review covered the branch."""
     configured = (git("config", "--get", "fresheyes.baseRef") or "").strip()
     if configured:
         if commit_of(configured):
-            return [configured], None
-        return [], ("git config fresheyes.baseRef names %s, which does not resolve to a "
-                    "commit, so it cannot tell whether a review covered the branch; fetch "
-                    "it or correct the setting" % configured)
+            return configured, None
+        return None, ("git config fresheyes.baseRef names %s, which does not resolve to "
+                      "a commit, so it cannot tell whether a review covered the branch; "
+                      "fetch it or correct the setting" % configured)
     bases, known = landed_bases()
-    if not bases and known:
-        return [], ("origin is configured but none of origin/HEAD, origin/main and "
-                    "origin/master resolves, so it cannot tell whether a review covered "
-                    "the branch; fetch origin and retry")
-    return bases, None
+    if bases:
+        return bases[0], None
+    if known:
+        return None, ("origin is configured but none of origin/HEAD, origin/main and "
+                      "origin/master resolves, so it cannot tell whether a review covered "
+                      "the branch; fetch origin and retry")
+    return None, ("this repository has no origin and no git config fresheyes.baseRef, so "
+                  "there is no branch to measure a review's range against; set "
+                  "fresheyes.baseRef to the branch this one lands on")
 
 
 def not_covering(rec, target):
     """None when rec's review covered the branch's whole change against the
-    branch it lands on; otherwise why not (jibot-code#nc0c). The review's
-    range starts at range_base, so it covers every commit of the branch when
-    the landing branch holds range_base."""
-    refs, problem = target
+    branch it lands on; otherwise why not (jibot-code#nc0c). It covers it when
+    its range starts exactly where the reviewed commit leaves the landing
+    branch (a merge base of the two): a range starting lower also takes in
+    landing-branch commits, and a branch commit that reverts one of them
+    then cancels out of the diff unseen."""
+    ref, problem = target
     base = rec.get("range_base")
     if not base:
         return ("the review of %s (run %s) did not review the branch's whole change: "
@@ -399,27 +406,27 @@ def not_covering(rec, target):
                 % (rec["oid"], rec.get("handle") or "unknown"))
     if problem:
         return problem
-    if not refs:
-        # No origin and no baseRef: nothing to measure against.
+    # 0: the landing branch holds the reviewed commit; 1: it does not;
+    # anything else is an error, and an error cannot show coverage.
+    status = git_status("merge-base", "--is-ancestor", rec["oid"], ref)
+    if status == 0:
+        return ("%s already contains the reviewed commit %s: it reviewed an earlier "
+                "change, not this branch. Review this branch first." % (ref, rec["oid"]))
+    if status != 1:
+        return ("could not tell whether %s already contains the reviewed commit %s "
+                "(git merge-base exited %d)" % (ref, rec["oid"], status))
+    out = git("merge-base", "--all", rec["oid"], ref)
+    if not out or not out.split():
+        return ("could not tell whether the review of %s covered the branch: git "
+                "merge-base of it and %s failed" % (rec["oid"], ref))
+    forks = out.split()
+    if base in forks:
         return None
-    errors = []
-    for ref in refs:
-        # 0: ref holds the range's start; 1: it does not; anything else is an
-        # error, and an error cannot show the review covered the branch.
-        status = git_status("merge-base", "--is-ancestor", base, ref)
-        if status == 0:
-            return None
-        if status != 1:
-            errors.append("%s (git merge-base exited %d)" % (ref, status))
-    if errors:
-        return ("could not tell whether the review of %s covered the branch: could not "
-                "tell whether %s holds the start of its range %s"
-                % (rec["oid"], " or ".join(errors), base))
-    return ("the review of %s (run %s) reviewed the change from %s%s, which %s does not "
-            "hold: it left out part of the branch's change against the branch it lands "
-            "on" % (rec["oid"], rec.get("handle") or "unknown", base,
-                    " (%s)" % rec["range_ref"] if rec.get("range_ref") else "",
-                    " or ".join(refs)))
+    return ("the review of %s (run %s) reviewed the change from %s%s, but the branch "
+            "leaves %s at %s: the review did not cover exactly the branch's change"
+            % (rec["oid"], rec.get("handle") or "unknown", base,
+               " (%s)" % rec["range_ref"] if rec.get("range_ref") else "", ref,
+               " or ".join(forks)))
 
 
 def covering_records(oid, target):
@@ -537,7 +544,7 @@ def rebased_match(head, history, bases, target):
             nominated.setdefault(pid, []).append(rec)
     if not nominated:
         return None
-    for base in (target[0] or bases):
+    for base in [target[0]]:
         head_base = merge_base(head, base)
         if not head_base:
             continue
@@ -645,7 +652,13 @@ def cmd_delta_check(argv):
             "the review cycle runs one delta after the whole-branch review (ruling "
             "jibot-code#41e2). Fix what it raised and post the evidence line." %
             (since, rec.get("handle") or "unknown"), 3)
-    earlier = [r for r in all_records() if r.get("since") == since]
+    # A delta is bound to the review it followed (since_handle), so a delta
+    # from an older or narrower review of the same commit does not use up the
+    # one a later whole-branch review allows. A delta recorded before deltas
+    # named their review counts against a review that names no range either.
+    earlier = [r for r in all_records() if r.get("since") == since and (
+        r.get("since_handle") == rec.get("handle") if "since_handle" in r
+        else not rec.get("range_base"))]
     if earlier:
         die("refusing the delta pass: a delta from %s already ran (run %s, reviewed %s); "
             "the review cycle runs one (ruling jibot-code#41e2). Fix what it raised and "

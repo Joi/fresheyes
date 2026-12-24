@@ -87,8 +87,9 @@ printf 'one\n' > "$REPO/a.txt"
 git -C "$REPO" add a.txt
 git -C "$REPO" commit -qm first
 ROOT_OID="$(git -C "$REPO" rev-parse HEAD)"
-# A whole-branch scope (jibot-code#nc0c): only such a review is evidence. With
-# no origin there is nothing to measure the range against; with one, ROOT_OID is on it.
+# A whole-branch scope (jibot-code#nc0c): only such a review is evidence, and
+# only measured against the branch it lands on, here origin/main at ROOT_OID.
+git -C "$REPO" update-ref refs/remotes/origin/main "$ROOT_OID"
 BRANCH_SCOPE="Review the changes between $ROOT_OID and this branch using git diff $ROOT_OID...HEAD"
 
 commit_change() {
@@ -409,7 +410,7 @@ grep -Fq "none of origin/HEAD, origin/main and origin/master resolves" "$TEST_TM
 
 # A resolvable base that predates the reviewed commit (merge-base exit 1):
 # the branch's own review is posted for the later HEAD.
-git -C "$REPO" update-ref refs/remotes/origin/main "$H5"
+git -C "$REPO" update-ref refs/remotes/origin/main "$ROOT_OID"
 git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
 H_OTHER="$(git -C "$REPO" rev-parse HEAD)"
 run_fe evidence-unlanded --evidence --fixed 1
@@ -419,7 +420,6 @@ grep -Fq "reviewed head $H5b" "$TEST_TMP/evidence-unlanded.stderr" || fail "--ev
 
 git -C "$REPO" checkout -q -
 git -C "$REPO" symbolic-ref --delete refs/remotes/origin/HEAD
-git -C "$REPO" update-ref -d refs/remotes/origin/main
 
 # A branch reviewed and then rebased onto a moved origin/main (jibot-code#fxse):
 # the reviewed commit left HEAD's history, so --evidence matches the record by
@@ -729,7 +729,7 @@ grep -Fq "did not review the branch's whole change" "$TEST_TMP/sc-evidence.stder
 run_fe sc-tip --foreground --gpt "Review the changes between HEAD~1 and this branch using git diff HEAD~1...HEAD"
 [[ "$status" -eq 0 ]] || fail "sc-tip exited $status"
 if grep -q '^review: ' "$TEST_TMP/sc-tip.stdout"; then fail "a review of the tip commit alone printed an evidence line"; fi
-grep -Fq "which refs/remotes/origin/main does not hold" "$TEST_TMP/sc-tip.stderr" \
+grep -Fq "but the branch leaves refs/remotes/origin/main at $SC_BASE" "$TEST_TMP/sc-tip.stderr" \
   || fail "the tip-only review does not say why it is no evidence: $(cat "$TEST_TMP/sc-tip.stderr")"
 
 # The control: the whole-branch review is evidence, and records its range.
@@ -738,7 +738,7 @@ run_fe sc-branch --foreground --gpt "Review the changes between origin/main and 
 [[ "$status" -eq 0 ]] || { cat "$TEST_TMP/sc-branch.stderr" >&2; fail "sc-branch exited $status"; }
 expect_line "$TEST_TMP/sc-branch.stdout" "review: fresheyes --gpt pass=1 blocker=0 substantive=0 fixed=0 rebutted=0 oid=$SC_HEAD"
 # The reviewer is given the captured commits, not live refs.
-grep -Fq "git diff $SC_BASE..$SC_HEAD" "$TEST_TMP/last.prompt" || fail "the whole-branch prompt does not name the captured range"
+grep -Fq "git diff --no-relative $SC_BASE..$SC_HEAD" "$TEST_TMP/last.prompt" || fail "the whole-branch prompt does not name the captured range"
 if grep -Fq "origin/main...HEAD" "$TEST_TMP/last.prompt"; then fail "the whole-branch prompt still diffs live refs"; fi
 grep -lq "\"range_base\": \"$SC_BASE\"" "$REPO/.git/fresheyes/reviews/$SC_HEAD/"*.json \
   || fail "the whole-branch record does not name its range base"
@@ -823,8 +823,9 @@ grep -Fq "reviewed head $BR_HEAD;" "$TEST_TMP/br-main-line.stderr" \
 run_fe br-fleet --foreground --gpt "Review the changes between origin/fleet and this branch using git diff origin/fleet...HEAD"
 expect_line "$TEST_TMP/br-fleet.stdout" "review: fresheyes --gpt pass=1 blocker=0 substantive=0 fixed=0 rebutted=0 oid=$BR_MERGED"
 
-# A configured fresheyes.baseRef that does not resolve fails every check, even
-# with no origin to fall back on.
+# With no origin and no fresheyes.baseRef there is no branch to measure a
+# range against, so nothing is evidence; a configured fresheyes.baseRef that
+# does not resolve fails every check too.
 NB="$TEST_TMP/nobase-repo"
 git init -q "$NB"
 git -C "$NB" config user.email t@e
@@ -836,7 +837,11 @@ NB_HEAD="$(git -C "$NB" rev-parse HEAD)"
 write_review PASSED
 (cd "$NB" && python3 "$HELPER" finish --oid "$NB_HEAD" --provider gpt --handle nb --result "$TEST_TMP/review.md" \
   --verdict passed --range-base "$(git -C "$NB" rev-parse HEAD~1)" --range-ref HEAD~1) >"$TEST_TMP/nb-finish.stdout" 2>/dev/null
-[[ -s "$TEST_TMP/nb-finish.stdout" ]] || fail "nobase control: with no origin and no baseRef the ranged record printed no line"
+[[ ! -s "$TEST_TMP/nb-finish.stdout" ]] || fail "with no origin and no baseRef a ranged record printed a line"
+line_in "$NB" nobase-none
+[[ "$status" -eq 3 ]] || fail "with no origin and no baseRef --evidence accepted a range (exit $status)"
+grep -Fq "no origin and no git config fresheyes.baseRef" "$TEST_TMP/nobase-none.stderr" \
+  || fail "the no-landing-branch refusal does not say why: $(cat "$TEST_TMP/nobase-none.stderr")"
 git -C "$NB" config fresheyes.baseRef origin/no-such-branch
 line_in "$NB" nobase
 [[ "$status" -eq 3 ]] || fail "an unresolved fresheyes.baseRef admitted a range (exit $status)"
@@ -878,6 +883,79 @@ status=$?
 set -e
 [[ "$status" -eq 3 ]] || fail "delta-check took the narrow blocker over the whole-branch record (exit $status)"
 grep -Fq "found no BLOCKER" "$TEST_TMP/mixed.stderr" || fail "mixed delta-check does not say why: $(cat "$TEST_TMP/mixed.stderr")"
+
+# A delta from a narrow review of a commit does not use up the delta a later
+# whole-branch review of that commit allows (the delta names its review).
+fresh_repo bind-repo
+git -C "$REPO" checkout -q -b bd
+BD_R="$(commit_change bd-change)"
+write_review FAILED '- **critical** `a.txt:1` - broken'
+(cd "$REPO" && python3 "$HELPER" finish --oid "$BD_R" --provider gpt --handle bd-narrow --result "$TEST_TMP/review.md" \
+  --verdict failed) >/dev/null 2>&1
+BD_D="$(commit_change bd-narrow-fix)"
+write_review PASSED
+(cd "$REPO" && python3 "$HELPER" finish --oid "$BD_D" --provider gpt --handle bd-narrow-delta --result "$TEST_TMP/review.md" \
+  --verdict passed --since "$BD_R") >/dev/null 2>&1
+rec_for "$BD_R" FAILED '- **critical** `a.txt:1` - broken'
+set +e
+(cd "$REPO" && python3 "$HELPER" delta-check --since "$BD_R") 2>"$TEST_TMP/bind.stderr"
+status=$?
+set -e
+[[ "$status" -eq 0 ]] || fail "a narrow review's delta used up the whole-branch review's delta: $(cat "$TEST_TMP/bind.stderr")"
+
+# A range that starts below where the branch leaves the landing branch takes
+# in landing commits, and a branch commit reverting one cancels out of the
+# diff unseen: such a record is not evidence.
+fresh_repo revert-repo
+RV_A="$(git -C "$REPO" rev-parse HEAD)"
+printf 'setting=on\n' > "$REPO/c.txt"
+git -C "$REPO" add c.txt
+git -C "$REPO" commit -qm "M turns the setting on"
+RV_M="$(git -C "$REPO" rev-parse HEAD)"
+git -C "$REPO" update-ref refs/remotes/origin/main "$RV_M"
+git -C "$REPO" checkout -q -b rv
+git -C "$REPO" rm -q c.txt
+git -C "$REPO" commit -qm "revert M"
+RV_R="$(commit_change rv-change)"
+write_review PASSED
+(cd "$REPO" && python3 "$HELPER" finish --oid "$RV_R" --provider gpt --handle rv-low --result "$TEST_TMP/review.md" \
+  --verdict passed --range-base "$RV_A" --range-ref stale) >"$TEST_TMP/revert-finish.stdout" 2>/dev/null
+[[ ! -s "$TEST_TMP/revert-finish.stdout" ]] || fail "a range from below the fork point printed a line"
+line_in "$REPO" revert
+[[ "$status" -eq 3 ]] || fail "a range from below the fork point was accepted (exit $status)"
+rec_for "$RV_R" PASSED
+line_in "$REPO" revert-control
+[[ "$status" -eq 0 ]] || fail "revert control: the range from the fork point was refused: $(cat "$TEST_TMP/revert-control.stderr")"
+
+# Only the landing branch measures coverage: a retained origin/master that
+# holds a topic's first commit does not admit a review of the second alone.
+fresh_repo divergent-repo
+git -C "$REPO" checkout -q -b dv
+DV_T1="$(commit_change dv-first)"
+git -C "$REPO" update-ref refs/remotes/origin/master "$DV_T1"
+DV_T2="$(commit_change dv-second)"
+write_review PASSED
+(cd "$REPO" && python3 "$HELPER" finish --oid "$DV_T2" --provider gpt --handle dv --result "$TEST_TMP/review.md" \
+  --verdict passed --range-base "$DV_T1" --range-ref origin/master) >"$TEST_TMP/divergent-finish.stdout" 2>/dev/null
+[[ ! -s "$TEST_TMP/divergent-finish.stdout" ]] || fail "a review against a stale origin/master printed a line"
+line_in "$REPO" divergent
+[[ "$status" -eq 3 ]] || fail "a review against a stale origin/master was accepted (exit $status)"
+
+# The launch runs the scope's git fetch before it freezes the range: a clone
+# missing its origin/main tracking ref gets it, and the review is evidence.
+FT_REMOTE="$TEST_TMP/fetch-remote.git"
+git init -q --bare "$FT_REMOTE"
+fresh_repo fetch-repo
+git -C "$REPO" remote add origin "$FT_REMOTE"
+git -C "$REPO" push -q origin main
+git -C "$REPO" checkout -q -b ft
+FT_HEAD="$(commit_change ft-change)"
+git -C "$REPO" symbolic-ref --delete refs/remotes/origin/HEAD
+git -C "$REPO" update-ref -d refs/remotes/origin/main
+write_review PASSED
+run_fe fetch-review --foreground --gpt "Review the changes between origin/main and this branch using git fetch origin && git diff origin/main...HEAD"
+[[ "$status" -eq 0 ]] || { cat "$TEST_TMP/fetch-review.stderr" >&2; fail "fetch-review exited $status"; }
+expect_line "$TEST_TMP/fetch-review.stdout" "review: fresheyes --gpt pass=1 blocker=0 substantive=0 fixed=0 rebutted=0 oid=$FT_HEAD"
 
 REPO="$MAIN_REPO"
 
@@ -944,7 +1022,7 @@ if record.get("evidence") != sys.argv[2] or record.get("evidence_posted") is not
     raise SystemExit("FAIL: --json evidence fields wrong: %r" % record)
 PY
   grep -Fq "$want" "$TEST_TMP/kata.calls" || fail "$name: the detached child did not post the line"
-  grep -Fq "git diff $ROOT_OID..$head" "$TEST_TMP/last.prompt" || fail "$name: the child's reviewer was not given the parent's captured range"
+  grep -Fq "git diff --no-relative $ROOT_OID..$head" "$TEST_TMP/last.prompt" || fail "$name: the child's reviewer was not given the parent's captured range"
   grep -Fxq "KATA_SERVER=http://kata.test:1" "$TEST_TMP/kata.env" || fail "$name: kata's routing did not reach the child"
 }
 

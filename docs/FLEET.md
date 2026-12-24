@@ -69,6 +69,13 @@ only when the landing branch (`git config fresheyes.baseRef`, else origin's
 default branch) holds the start of its range. Records from earlier tags carry
 no range and are passed over. It also carries the provider tests' store guard
 (jibot-code#a6xk).
+`fleet-2026.12.25.2` tightens that (jibot-code#nc0c, fresheyes --gpt run
+20261225-021506-0fac64): a range must start exactly where the reviewed commit
+leaves the one landing branch, so a stale retained ref or a range from below
+the fork point is not evidence; with neither origin nor `fresheyes.baseRef`
+nothing is; the launch runs the scope's `git fetch origin` before freezing the
+range; the reviewer's diff is `--no-relative`; and a delta uses up only the
+delta of the review it follows.
 
 This file exists only on the integration branch. It is not offered upstream.
 
@@ -325,26 +332,37 @@ which upstream has not merged.
   one scope records a range: exactly `Review the changes between <ref> and
   this branch using [git fetch origin && ]git diff <ref>...HEAD`. Free text
   around a `git diff` can narrow it (`only a.txt`, `| head -50`), so nothing
-  else counts. The parent resolves it at launch against the captured HEAD
-  (`FRESHEYES_EVIDENCE_OID`): `range_base` is the merge base of `<ref>` and
-  that commit. The reviewer is then given `git diff <range_base>..<oid>`,
-  not live refs, so a checkout or fetch after launch cannot change what it
+  else counts. When the sentence has the fetch, the parent runs `git fetch
+  origin` first (a failure is reported and the local ref used). It then
+  resolves the range against the captured HEAD (`FRESHEYES_EVIDENCE_OID`):
+  `range_base` is the merge base of `<ref>` and that commit. The reviewer is
+  given `git diff --no-relative <range_base>..<oid>`, not live refs, so a
+  checkout or fetch after launch, or `diff.relative`, cannot change what it
   reads; a detached child gets both as `FRESHEYES_RANGE_BASE` and
-  `FRESHEYES_RANGE_REF`. A `--since` round takes the `range_base` of the
-  round it follows, and the delta check and the delta's totals read the same
-  prior record: the covering one when there is one. A record covers the
-  branch when the landing branch holds its `range_base`: `git config
-  fresheyes.baseRef` when set (alone; one that does not resolve fails every
-  check), else any default-branch candidate (below). With no origin and no
-  `fresheyes.baseRef` there is nothing to measure, and any recorded range
-  counts. Only a covering record yields a line, at the end of a review or
-  from `--evidence`, on HEAD's history and through the rebase match, which
+  `FRESHEYES_RANGE_REF`.
+- A record covers the branch when its `range_base` is exactly where the
+  reviewed commit leaves the landing branch (a `git merge-base --all` of the
+  two). A range starting lower also takes in landing-branch commits, and a
+  branch commit reverting one of them cancels out of the diff unseen. The
+  landing branch is `git config fresheyes.baseRef` when set (one that does
+  not resolve fails every check), else the first of `origin/HEAD`'s target,
+  `origin/main` and `origin/master` that resolves; a stale retained ref
+  never stands in for it. With neither origin nor `fresheyes.baseRef` there is
+  nothing to measure against, and nothing is evidence.
+- Only a covering record yields a line, at the end of a review or from
+  `--evidence`, on HEAD's history and through the rebase match, which
   compares the change from the record's own `range_base`. Any other scope
   records no range: the run says at launch that it is no evidence, and with
   `--kata` posts nothing. Records written before this change have no range
   and are passed over, so a branch reviewed under an older tag is reviewed
   once more. Two reviews of jibot-code#fxse raised the missing scope as
   SUBSTANTIVE.
+- A `--since` round takes the `range_base` of the round it follows, and the
+  delta check and the delta's totals read the same prior record: the
+  covering one when there is one. Each delta names that record
+  (`since_handle`), and only a delta from the same record uses up the one
+  delta it allows, so a delta after a narrow review of a commit does not block
+  the delta after a later whole-branch review of it.
 - `--fixed N`, `--rebutted N` and `--kata <issue>` fill in and post the line;
   `--evidence` prints or posts it for a later HEAD with no review, and
   refuses when the newest recorded review is of a commit `origin`'s default
