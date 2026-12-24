@@ -61,6 +61,14 @@ branch commit's, and names both commits.
 `fleet-2026.12.24.5` takes that patch id from zero-context diffs, so a clean
 rebase over a nearby same-file edit still matches, and never matches a commit
 a default-branch candidate holds, such as a landed squash (jibot-code#fxse).
+`fleet-2026.12.25` makes only a review of the branch's whole change evidence
+(jibot-code#nc0c): the scope must be exactly `Review the changes between <ref>
+and this branch using [git fetch origin && ]git diff <ref>...HEAD`, the
+reviewer is given the commits it resolves to at launch, and a record counts
+only when the landing branch (`git config fresheyes.baseRef`, else origin's
+default branch) holds the start of its range. Records from earlier tags carry
+no range and are passed over. It also carries the provider tests' store guard
+(jibot-code#a6xk).
 
 This file exists only on the integration branch. It is not offered upstream.
 
