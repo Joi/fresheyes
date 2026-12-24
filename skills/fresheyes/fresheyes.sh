@@ -15,10 +15,10 @@
 # --since refuses unless the review it follows was recorded with a BLOCKER (jibot-code#ws1b).
 # --evidence runs no review: it prints (and with --kata posts) the line for HEAD
 # from the newest recorded review on HEAD's history that covered the branch.
-# Only a whole-branch review is evidence (jibot-code#nc0c): a scope whose every
-# `git diff` is `git diff <ref>...HEAD`, <ref> on the branch it lands on
-# (origin's default branch, or git config fresheyes.baseRef), or a --since delta
-# after one. A staged, single-commit or single-file review writes a record and
+# Only a whole-branch review is evidence (jibot-code#nc0c): the scope 'Review
+# the changes between <ref> and this branch using [git fetch origin && ]git diff
+# <ref>...HEAD', <ref> on the branch it lands on (git config fresheyes.baseRef,
+# else origin's default branch), or a --since delta after one. A staged, single-commit or single-file review writes a record and
 # no evidence line.
 
 set -euo pipefail
@@ -81,8 +81,9 @@ prints FRESHPID=<id>; --foreground (alias --no-detach) runs synchronously.
 
 A manual --gpt or --claude review in a git repository ends with the evidence line
   review: fresheyes --<provider> pass=N blocker=N substantive=N fixed=N rebutted=N oid=<40-hex>
-when its scope reviews the whole branch: every git diff in it written as
-  git diff <ref>...HEAD   (e.g. git fetch origin && git diff origin/main...HEAD)
+when its scope reviews the whole branch, given exactly as
+  'Review the changes between <ref> and this branch using git fetch origin && git diff <ref>...HEAD'
+(the fetch is optional); the reviewer is then given the commits that resolves to at launch.
 
 With no scope text, the staged changes are reviewed; in manual mode, when
 nothing is staged, the most recent commit is reviewed instead. An
@@ -686,8 +687,10 @@ if [[ -n "$KATA_REF" && -z "$EVIDENCE_OID" ]]; then
   exit 1
 fi
 # The range a whole-branch review examines (jibot-code#nc0c): read from the
-# scope by the parent, at launch, and handed to a detached child as is, so the
-# record names what the reviewer was told to diff, not what HEAD became.
+# scope by the parent, at launch, against the captured EVIDENCE_OID, and handed
+# to a detached child as is. The reviewer is then given those two commits, not
+# live refs, so a checkout or a fetch after launch cannot change what it diffs
+# while the record names the captured range.
 RANGE_BASE=""
 RANGE_REF=""
 if [[ "$MODE" == "manual" && -n "$EVIDENCE_OID" && -z "$SINCE" && "$PROVIDER" != "local" ]]; then
@@ -699,13 +702,16 @@ if [[ "$MODE" == "manual" && -n "$EVIDENCE_OID" && -z "$SINCE" && "$PROVIDER" !=
       exit 1
     fi
   else
-    range_out="$(python3 "$EVIDENCE_HELPER" scope-range "$SCOPE_TEXT" 2>/dev/null || true)"
+    range_out="$(python3 "$EVIDENCE_HELPER" scope-range "$EVIDENCE_OID" "$SCOPE_TEXT" 2>/dev/null || true)"
     if [[ -n "$range_out" ]]; then
       RANGE_BASE="${range_out%% *}"
       RANGE_REF="${range_out#* }"
     else
-      echo "Fresh Eyes: this scope is not a whole-branch review (every git diff in it written as git diff <ref>...HEAD), so it will yield no evidence line for the branch." >&2
+      echo "Fresh Eyes: this scope is not a whole-branch review ('Review the changes between <ref> and this branch using git fetch origin && git diff <ref>...HEAD'), so it will yield no evidence line for the branch." >&2
     fi
+  fi
+  if [[ -n "$RANGE_BASE" ]]; then
+    SCOPE_TEXT="Review the changes between $RANGE_REF and this branch: every change from commit $RANGE_BASE (the merge base of $RANGE_REF and this branch) to commit $EVIDENCE_OID, using git diff $RANGE_BASE..$EVIDENCE_OID. List the commits with git log $RANGE_BASE..$EVIDENCE_OID. Read any other code you need for context."
   fi
 fi
 EVIDENCE_LINE=""

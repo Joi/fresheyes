@@ -313,22 +313,30 @@ which upstream has not merged.
   consequence is deliberate: a review run on another machine, before this
   tag, or of a snapshot commit (do-it's in-pipeline passes) has no record, so
   its delta is refused and the whole branch is reviewed instead.
-- Each record names the range its review examined (jibot-code#nc0c). The
-  parent reads it from the scope at launch, and forwards it to a detached
-  child as `FRESHEYES_RANGE_BASE` and `FRESHEYES_RANGE_REF`: when every
-  `git diff` in the scope is `git diff <ref>...HEAD` with nothing after it,
-  `range_base` is the merge base of `<ref>` and HEAD. A `--since` round takes
-  the `range_base` of the whole-branch round it follows. A record covers the
-  branch when a default-branch candidate (below, plus `git config
-  fresheyes.baseRef` when set) holds its `range_base`; with no origin and no
+- Each record names the range its review examined (jibot-code#nc0c). Only
+  one scope records a range: exactly `Review the changes between <ref> and
+  this branch using [git fetch origin && ]git diff <ref>...HEAD`. Free text
+  around a `git diff` can narrow it (`only a.txt`, `| head -50`), so nothing
+  else counts. The parent resolves it at launch against the captured HEAD
+  (`FRESHEYES_EVIDENCE_OID`): `range_base` is the merge base of `<ref>` and
+  that commit. The reviewer is then given `git diff <range_base>..<oid>`,
+  not live refs, so a checkout or fetch after launch cannot change what it
+  reads; a detached child gets both as `FRESHEYES_RANGE_BASE` and
+  `FRESHEYES_RANGE_REF`. A `--since` round takes the `range_base` of the
+  round it follows, and the delta check and the delta's totals read the same
+  prior record: the covering one when there is one. A record covers the
+  branch when the landing branch holds its `range_base`: `git config
+  fresheyes.baseRef` when set (alone; one that does not resolve fails every
+  check), else any default-branch candidate (below). With no origin and no
   `fresheyes.baseRef` there is nothing to measure, and any recorded range
   counts. Only a covering record yields a line, at the end of a review or
-  from `--evidence`, on HEAD's history and through the rebase match. A
-  staged, tip-commit, single-file or prose scope records no range: the run
-  says at launch that it is no evidence, and with `--kata` posts nothing.
-  Records written before this change have no range and are passed over, so a
-  branch reviewed under an older tag is reviewed once more. Two reviews of
-  jibot-code#fxse raised the missing scope as SUBSTANTIVE.
+  from `--evidence`, on HEAD's history and through the rebase match, which
+  compares the change from the record's own `range_base`. Any other scope
+  records no range: the run says at launch that it is no evidence, and with
+  `--kata` posts nothing. Records written before this change have no range
+  and are passed over, so a branch reviewed under an older tag is reviewed
+  once more. Two reviews of jibot-code#fxse raised the missing scope as
+  SUBSTANTIVE.
 - `--fixed N`, `--rebutted N` and `--kata <issue>` fill in and post the line;
   `--evidence` prints or posts it for a later HEAD with no review, and
   refuses when the newest recorded review is of a commit `origin`'s default
@@ -341,9 +349,9 @@ which upstream has not merged.
   exists, but none of the three resolves, it refuses (exit 3), as it does on
   a `merge-base` error. When no record on HEAD's history is this branch's,
   because a rebase moved the reviewed head off it, `--evidence` takes a
-  record of a commit that none of the default-branch candidates holds. Its
-  whole change (`git diff-tree -p -U0 --binary` from its merge base with a
-  candidate, through `git patch-id --verbatim`, which keeps whitespace; no
+  covering record of a commit that none of the default-branch candidates
+  holds. Its reviewed change (`git diff-tree -p -U0 --binary` from its
+  `range_base`, through `git patch-id --verbatim`, which keeps whitespace; no
   context lines, so a clean rebase over a nearby edit keeps it) must equal
   the change of HEAD or of a branch commit that no candidate holds (so a
   landed squash of the change is never matched), and replaying it onto HEAD's merge base with `git merge-tree` must give

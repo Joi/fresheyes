@@ -89,7 +89,7 @@ git -C "$REPO" commit -qm first
 ROOT_OID="$(git -C "$REPO" rev-parse HEAD)"
 # A whole-branch scope (jibot-code#nc0c): only such a review is evidence. With
 # no origin there is nothing to measure the range against; with one, ROOT_OID is on it.
-BRANCH_SCOPE="Review the changes using git diff $ROOT_OID...HEAD"
+BRANCH_SCOPE="Review the changes between $ROOT_OID and this branch using git diff $ROOT_OID...HEAD"
 
 commit_change() {
   printf '%s\n' "$1" >> "$REPO/a.txt"
@@ -442,7 +442,7 @@ git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
 git -C "$REPO" checkout -q -b feat
 RB_F1="$(commit_change feat-change)"
 write_review FAILED "- **major** a substantive finding"
-run_fe rb-review --foreground --gpt "Review the branch: git fetch origin && git diff origin/main...HEAD"
+run_fe rb-review --foreground --gpt "Review the changes between origin/main and this branch using git fetch origin && git diff origin/main...HEAD"
 [[ "$status" -eq 0 ]] || { cat "$TEST_TMP/rb-review.stderr" >&2; fail "rebase case: the review exited $status"; }
 RB_F2="$(commit_change fix-after-review)"
 # origin/main moves with a change to another file, and the branch is rebased
@@ -473,7 +473,7 @@ git -C "$REPO" checkout -q -b feat2 "$RB_BASE"
 sed 's/^one$/one-feat/' "$REPO/a.txt" > "$REPO/a.tmp" && mv "$REPO/a.tmp" "$REPO/a.txt"
 git -C "$REPO" commit -qam feat2-change
 write_review PASSED
-run_fe rb2-review --foreground --gpt "Review the branch: git fetch origin && git diff origin/main...HEAD"
+run_fe rb2-review --foreground --gpt "Review the changes between origin/main and this branch using git fetch origin && git diff origin/main...HEAD"
 [[ "$status" -eq 0 ]] || { cat "$TEST_TMP/rb2-review.stderr" >&2; fail "conflict case: the review exited $status"; }
 git -C "$REPO" checkout -q main
 sed 's/^one$/one-main/' "$REPO/a.txt" > "$REPO/a.tmp" && mv "$REPO/a.tmp" "$REPO/a.txt"
@@ -678,22 +678,32 @@ SC_BASE="$(git -C "$REPO" rev-parse HEAD)"
 git -C "$REPO" checkout -q -b sc
 commit_change sc-one >/dev/null
 commit_change sc-two >/dev/null
+SC_TIP="$(git -C "$REPO" rev-parse HEAD)"
 scope_is() {  # scope_is <want: base ref, or empty> <scope text>
-  local got
-  got="$(cd "$REPO" && python3 "$HELPER" scope-range "$2" || true)"
-  [[ "$got" == "$1" ]] || fail "scope-range '$2': got '$got', want '$1'"
+  local got rc
+  set +e
+  got="$(cd "$REPO" && python3 "$HELPER" scope-range "$SC_TIP" "$2")"
+  rc=$?
+  set -e
+  if [[ -n "$1" ]]; then
+    [[ "$rc" -eq 0 && "$got" == "$1" ]] || fail "scope-range '$2': exit $rc, got '$got', want '$1'"
+  else
+    [[ "$rc" -eq 1 && -z "$got" ]] || fail "scope-range '$2': exit $rc, got '$got', want exit 1 and nothing"
+  fi
 }
 scope_is "$SC_BASE origin/main" "Review the changes between origin/main and this branch using git fetch origin && git diff origin/main...HEAD"
-scope_is "$SC_BASE origin/main" "Review git diff origin/main...HEAD. Then read the tests."
-scope_is "$SC_BASE origin/main" 'Review `git diff origin/main...`'
+scope_is "$SC_BASE origin/main" "Review the changes between origin/main and this branch using git diff origin/main...HEAD."
 scope_is "" "Review the staged changes using git diff --cached."
 scope_is "" "Review the staged changes using git diff --cached. If nothing is staged, review the most recent commit using git show HEAD."
 scope_is "" "Review a.txt only."
-scope_is "" "Review git diff origin/main...HEAD -- a.txt"
-scope_is "" "Review git diff origin/main..HEAD"
-scope_is "" "Review git diff origin/main...HEAD and git diff --cached"
-scope_is "" "Review git diff no-such-ref...HEAD"
-scope_is "$(git -C "$REPO" rev-parse HEAD~1) HEAD~1" "Review git diff HEAD~1...HEAD"
+scope_is "" "Review only a.txt using git diff origin/main...HEAD"
+scope_is "" "Review the changes between origin/main and this branch using git diff origin/main...HEAD | head -50"
+scope_is "" "Review the changes between origin/main and this branch using git diff origin/main...HEAD -- a.txt"
+scope_is "" "Review the changes between origin/main and this branch using git diff origin/main...HEAD. Only a.txt."
+scope_is "" "Review the changes between origin/main and this branch using git diff origin/main..HEAD"
+scope_is "" "Review the changes between origin/main and this branch using git diff origin/fleet...HEAD"
+scope_is "" "Review the changes between no-such-ref and this branch using git diff no-such-ref...HEAD"
+scope_is "$(git -C "$REPO" rev-parse HEAD~1) HEAD~1" "Review the changes between HEAD~1 and this branch using git diff HEAD~1...HEAD"
 
 # A passing staged-only, tip-commit or single-file review of the branch yields
 # no evidence line, launched or recomputed.
@@ -716,7 +726,7 @@ grep -Fq "did not review the branch's whole change" "$TEST_TMP/sc-evidence.stder
 
 # A whole-branch-shaped scope that starts above the default branch (only the
 # tip commit) is no evidence either.
-run_fe sc-tip --foreground --gpt "Review git diff HEAD~1...HEAD"
+run_fe sc-tip --foreground --gpt "Review the changes between HEAD~1 and this branch using git diff HEAD~1...HEAD"
 [[ "$status" -eq 0 ]] || fail "sc-tip exited $status"
 if grep -q '^review: ' "$TEST_TMP/sc-tip.stdout"; then fail "a review of the tip commit alone printed an evidence line"; fi
 grep -Fq "which refs/remotes/origin/main does not hold" "$TEST_TMP/sc-tip.stderr" \
@@ -727,6 +737,9 @@ SC_HEAD="$(git -C "$REPO" rev-parse HEAD)"
 run_fe sc-branch --foreground --gpt "Review the changes between origin/main and this branch using git fetch origin && git diff origin/main...HEAD"
 [[ "$status" -eq 0 ]] || { cat "$TEST_TMP/sc-branch.stderr" >&2; fail "sc-branch exited $status"; }
 expect_line "$TEST_TMP/sc-branch.stdout" "review: fresheyes --gpt pass=1 blocker=0 substantive=0 fixed=0 rebutted=0 oid=$SC_HEAD"
+# The reviewer is given the captured commits, not live refs.
+grep -Fq "git diff $SC_BASE..$SC_HEAD" "$TEST_TMP/last.prompt" || fail "the whole-branch prompt does not name the captured range"
+if grep -Fq "origin/main...HEAD" "$TEST_TMP/last.prompt"; then fail "the whole-branch prompt still diffs live refs"; fi
 grep -lq "\"range_base\": \"$SC_BASE\"" "$REPO/.git/fresheyes/reviews/$SC_HEAD/"*.json \
   || fail "the whole-branch record does not name its range base"
 
@@ -785,12 +798,86 @@ git -C "$REPO" update-ref refs/remotes/origin/fleet HEAD
 git -C "$REPO" checkout -q -b on-fleet
 BR_HEAD="$(commit_change on-fleet-change)"
 write_review PASSED
-run_fe br-review --foreground --gpt "Review git diff origin/fleet...HEAD"
+run_fe br-review --foreground --gpt "Review the changes between origin/fleet and this branch using git diff origin/fleet...HEAD"
 if grep -q '^review: ' "$TEST_TMP/br-review.stdout"; then fail "a review against a branch origin/main lacks was evidence without fresheyes.baseRef"; fi
 git -C "$REPO" config fresheyes.baseRef origin/fleet
 line_in "$REPO" baseref
 [[ "$status" -eq 0 ]] || fail "fresheyes.baseRef did not admit the review against it (exit $status): $(cat "$TEST_TMP/baseref.stderr")"
 expect_line "$TEST_TMP/baseref.stdout" "review: fresheyes --gpt pass=1 blocker=0 substantive=0 fixed=0 rebutted=0 oid=$BR_HEAD"
+
+# With fresheyes.baseRef set, it alone decides: a branch landing on fleet that
+# merged in a later origin/main commit, reviewed against origin/main, left that
+# commit out, and origin/main holding the range start does not excuse it.
+move_main
+git -C "$REPO" checkout -q on-fleet
+git -C "$REPO" merge -q --no-edit main >/dev/null
+BR_MERGED="$(commit_change after-merge)"
+run_fe br-main --foreground --gpt "Review the changes between origin/main and this branch using git diff origin/main...HEAD"
+[[ "$status" -eq 0 ]] || fail "br-main exited $status"
+if grep -q '^review: ' "$TEST_TMP/br-main.stdout"; then fail "a review against origin/main counted for a branch landing on fresheyes.baseRef"; fi
+# --evidence passes over it to the earlier review against origin/fleet.
+line_in "$REPO" br-main-line
+[[ "$status" -eq 0 ]] || fail "br-main-line exited $status"
+grep -Fq "reviewed head $BR_HEAD;" "$TEST_TMP/br-main-line.stderr" \
+  || fail "--evidence took the review against origin/main: $(cat "$TEST_TMP/br-main-line.stderr")"
+run_fe br-fleet --foreground --gpt "Review the changes between origin/fleet and this branch using git diff origin/fleet...HEAD"
+expect_line "$TEST_TMP/br-fleet.stdout" "review: fresheyes --gpt pass=1 blocker=0 substantive=0 fixed=0 rebutted=0 oid=$BR_MERGED"
+
+# A configured fresheyes.baseRef that does not resolve fails every check, even
+# with no origin to fall back on.
+NB="$TEST_TMP/nobase-repo"
+git init -q "$NB"
+git -C "$NB" config user.email t@e
+git -C "$NB" config user.name t
+printf 'x\n' > "$NB/a.txt"; git -C "$NB" add a.txt; git -C "$NB" commit -qm one
+printf 'y\n' >> "$NB/a.txt"; git -C "$NB" commit -qam two
+printf 'z\n' >> "$NB/a.txt"; git -C "$NB" commit -qam three
+NB_HEAD="$(git -C "$NB" rev-parse HEAD)"
+write_review PASSED
+(cd "$NB" && python3 "$HELPER" finish --oid "$NB_HEAD" --provider gpt --handle nb --result "$TEST_TMP/review.md" \
+  --verdict passed --range-base "$(git -C "$NB" rev-parse HEAD~1)" --range-ref HEAD~1) >"$TEST_TMP/nb-finish.stdout" 2>/dev/null
+[[ -s "$TEST_TMP/nb-finish.stdout" ]] || fail "nobase control: with no origin and no baseRef the ranged record printed no line"
+git -C "$NB" config fresheyes.baseRef origin/no-such-branch
+line_in "$NB" nobase
+[[ "$status" -eq 3 ]] || fail "an unresolved fresheyes.baseRef admitted a range (exit $status)"
+grep -Fq "does not resolve" "$TEST_TMP/nobase.stderr" || fail "the unresolved-baseRef refusal does not say why: $(cat "$TEST_TMP/nobase.stderr")"
+
+# The rebase match uses the range a record reviewed: a review of F..R on a
+# branch landing on fleet (fleet = main + F) does not vouch for a squash of
+# F and R onto main.
+fresh_repo tworange-repo
+TR_A="$(git -C "$REPO" rev-parse HEAD)"
+git -C "$REPO" checkout -q -b fleet
+TR_F="$(commit_change fleet-f)"
+git -C "$REPO" update-ref refs/remotes/origin/fleet HEAD
+git -C "$REPO" config fresheyes.baseRef origin/fleet
+git -C "$REPO" checkout -q -b r
+TR_R="$(commit_change r-change)"
+write_review PASSED
+(cd "$REPO" && python3 "$HELPER" finish --oid "$TR_R" --provider gpt --handle tr --result "$TEST_TMP/review.md" \
+  --verdict passed --range-base "$TR_F" --range-ref origin/fleet) >/dev/null 2>&1
+git -C "$REPO" checkout -q -b squash "$TR_A"
+git -C "$REPO" diff "$TR_A" "$TR_R" | git -C "$REPO" apply
+git -C "$REPO" commit -qam "squash of F and R"
+line_in "$REPO" tworange
+[[ "$status" -eq 3 ]] || fail "a review of F..R vouched for a squash of F and R onto main (exit $status): $(cat "$TEST_TMP/tworange.stdout")"
+
+# Delta check and delta totals read the same prior review: a whole-branch pass
+# and a single-file blocker at one commit gives no delta (the whole-branch
+# record speaks, and it found no BLOCKER).
+fresh_repo mixed-repo
+git -C "$REPO" checkout -q -b mx
+MX_R="$(commit_change mx-change)"
+rec_for "$MX_R" PASSED
+write_review FAILED '- **critical** `a.txt:1` - broken'
+(cd "$REPO" && python3 "$HELPER" finish --oid "$MX_R" --provider gpt --handle mx-narrow --result "$TEST_TMP/review.md" \
+  --verdict failed) >/dev/null 2>&1
+set +e
+(cd "$REPO" && python3 "$HELPER" delta-check --since "$MX_R") 2>"$TEST_TMP/mixed.stderr"
+status=$?
+set -e
+[[ "$status" -eq 3 ]] || fail "delta-check took the narrow blocker over the whole-branch record (exit $status)"
+grep -Fq "found no BLOCKER" "$TEST_TMP/mixed.stderr" || fail "mixed delta-check does not say why: $(cat "$TEST_TMP/mixed.stderr")"
 
 REPO="$MAIN_REPO"
 
@@ -857,6 +944,7 @@ if record.get("evidence") != sys.argv[2] or record.get("evidence_posted") is not
     raise SystemExit("FAIL: --json evidence fields wrong: %r" % record)
 PY
   grep -Fq "$want" "$TEST_TMP/kata.calls" || fail "$name: the detached child did not post the line"
+  grep -Fq "git diff $ROOT_OID..$head" "$TEST_TMP/last.prompt" || fail "$name: the child's reviewer was not given the parent's captured range"
   grep -Fxq "KATA_SERVER=http://kata.test:1" "$TEST_TMP/kata.env" || fail "$name: kata's routing did not reach the child"
 }
 
