@@ -14,7 +14,12 @@
 # --fixed/--rebutted fill in its counts and --kata REF posts it as a comment on that issue.
 # --since refuses unless the review it follows was recorded with a BLOCKER (jibot-code#ws1b).
 # --evidence runs no review: it prints (and with --kata posts) the line for HEAD
-# from the newest recorded review on HEAD's history.
+# from the newest recorded review on HEAD's history that covered the branch.
+# Only a whole-branch review is evidence (jibot-code#nc0c): a scope whose every
+# `git diff` is `git diff <ref>...HEAD`, <ref> on the branch it lands on
+# (origin's default branch, or git config fresheyes.baseRef), or a --since delta
+# after one. A staged, single-commit or single-file review writes a record and
+# no evidence line.
 
 set -euo pipefail
 
@@ -69,12 +74,15 @@ prints FRESHPID=<id>; --foreground (alias --no-detach) runs synchronously.
   --fixed N, --rebutted N                  counts for the evidence line (manual mode only)
   --kata REF                               post the evidence line as a comment on REF
   --evidence                               run no review: print (and with --kata post) the
-                                           evidence line for HEAD from the newest recorded review
+                                           evidence line for HEAD from the newest recorded
+                                           whole-branch review
   -h, --help                               print this help and exit; launches nothing
   --                                       everything after is scope text, even if it starts with '-'
 
 A manual --gpt or --claude review in a git repository ends with the evidence line
   review: fresheyes --<provider> pass=N blocker=N substantive=N fixed=N rebutted=N oid=<40-hex>
+when its scope reviews the whole branch: every git diff in it written as
+  git diff <ref>...HEAD   (e.g. git fetch origin && git diff origin/main...HEAD)
 
 With no scope text, the staged changes are reviewed; in manual mode, when
 nothing is staged, the most recent commit is reviewed instead. An
@@ -677,6 +685,29 @@ if [[ -n "$KATA_REF" && -z "$EVIDENCE_OID" ]]; then
   echo "Error: --kata needs a git repository with a HEAD commit: the evidence line names the reviewed commit." >&2
   exit 1
 fi
+# The range a whole-branch review examines (jibot-code#nc0c): read from the
+# scope by the parent, at launch, and handed to a detached child as is, so the
+# record names what the reviewer was told to diff, not what HEAD became.
+RANGE_BASE=""
+RANGE_REF=""
+if [[ "$MODE" == "manual" && -n "$EVIDENCE_OID" && -z "$SINCE" && "$PROVIDER" != "local" ]]; then
+  if [[ "${FRESHEYES_DAEMONIZED:-0}" == "1" ]]; then
+    RANGE_BASE="${FRESHEYES_RANGE_BASE:-}"
+    RANGE_REF="${FRESHEYES_RANGE_REF:-}"
+    if [[ -n "$RANGE_BASE" && ! "$RANGE_BASE" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+      echo "Error: FRESHEYES_RANGE_BASE must be a full commit id." >&2
+      exit 1
+    fi
+  else
+    range_out="$(python3 "$EVIDENCE_HELPER" scope-range "$SCOPE_TEXT" 2>/dev/null || true)"
+    if [[ -n "$range_out" ]]; then
+      RANGE_BASE="${range_out%% *}"
+      RANGE_REF="${range_out#* }"
+    else
+      echo "Fresh Eyes: this scope is not a whole-branch review (every git diff in it written as git diff <ref>...HEAD), so it will yield no evidence line for the branch." >&2
+    fi
+  fi
+fi
 EVIDENCE_LINE=""
 EVIDENCE_POSTED=""
 
@@ -883,6 +914,10 @@ launch_via_systemd_run() {
   if [[ -n "$EVIDENCE_OID" ]]; then
     setenv_args+=(--setenv "FRESHEYES_EVIDENCE_OID=$EVIDENCE_OID")
   fi
+  if [[ -n "$RANGE_BASE" ]]; then
+    setenv_args+=(--setenv "FRESHEYES_RANGE_BASE=$RANGE_BASE"
+                  --setenv "FRESHEYES_RANGE_REF=$RANGE_REF")
+  fi
   # kata's routing (KATA_SERVER, KATA_WORKSPACE, ...) must reach a --kata
   # post from the unit as it would from a setsid child.
   if [[ -n "$KATA_REF" ]]; then
@@ -991,6 +1026,7 @@ if [[ "$MODE" == "manual" && "$FOREGROUND" != "1" && "${FRESHEYES_DAEMONIZED:-0}
     FRESHEYES_DETACH_METHOD="$DETACH_METHOD" \
     FRESHEYES_REVIEWED_BASE="$REVIEWED_BASE" FRESHEYES_REVIEWED_HEAD="$REVIEWED_HEAD" \
     FRESHEYES_EVIDENCE_OID="$EVIDENCE_OID" \
+    FRESHEYES_RANGE_BASE="$RANGE_BASE" FRESHEYES_RANGE_REF="$RANGE_REF" \
     FRESHEYES_CODEX_BIN="${CODEX_BIN:-}" FRESHEYES_CLAUDE_BIN="${CLAUDE_BIN:-}" \
       setsid bash "$0" "${ORIG_ARGS[@]}" </dev/null >/dev/null 2>>"$LAUNCH_STDERR" &
   fi
@@ -1623,6 +1659,7 @@ elif [[ -n "$FINAL_VERDICT" && -n "$EVIDENCE_OID" ]]; then
   EVIDENCE_LINE="$(python3 "$EVIDENCE_HELPER" finish --oid "$EVIDENCE_OID" --provider "$PROVIDER" \
     --handle "$HANDLE" --result "$RESULT_PATH" --verdict "$FINAL_VERDICT" \
     ${REVIEWED_BASE:+--since "$REVIEWED_BASE"} \
+    ${RANGE_BASE:+--range-base "$RANGE_BASE" --range-ref "$RANGE_REF"} \
     --fixed "$FIXED_COUNT" --rebutted "$REBUTTED_COUNT")"
   set -e
   if [[ -n "$EVIDENCE_LINE" && -n "$KATA_REF" ]]; then
@@ -1631,6 +1668,10 @@ elif [[ -n "$FINAL_VERDICT" && -n "$EVIDENCE_OID" ]]; then
     else
       EVIDENCE_POSTED="false"
     fi
+  fi
+  if [[ -z "$EVIDENCE_LINE" && -n "$KATA_REF" ]]; then
+    echo "Fresh Eyes: this review did not cover the branch's whole change, so no evidence line was posted to $KATA_REF." >&2
+    EVIDENCE_POSTED="false"
   fi
 elif [[ -n "$KATA_REF" ]]; then
   echo "Fresh Eyes: no verdict bound to this run, so no evidence line was posted to $KATA_REF." >&2

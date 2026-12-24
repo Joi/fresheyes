@@ -313,6 +313,22 @@ which upstream has not merged.
   consequence is deliberate: a review run on another machine, before this
   tag, or of a snapshot commit (do-it's in-pipeline passes) has no record, so
   its delta is refused and the whole branch is reviewed instead.
+- Each record names the range its review examined (jibot-code#nc0c). The
+  parent reads it from the scope at launch, and forwards it to a detached
+  child as `FRESHEYES_RANGE_BASE` and `FRESHEYES_RANGE_REF`: when every
+  `git diff` in the scope is `git diff <ref>...HEAD` with nothing after it,
+  `range_base` is the merge base of `<ref>` and HEAD. A `--since` round takes
+  the `range_base` of the whole-branch round it follows. A record covers the
+  branch when a default-branch candidate (below, plus `git config
+  fresheyes.baseRef` when set) holds its `range_base`; with no origin and no
+  `fresheyes.baseRef` there is nothing to measure, and any recorded range
+  counts. Only a covering record yields a line, at the end of a review or
+  from `--evidence`, on HEAD's history and through the rebase match. A
+  staged, tip-commit, single-file or prose scope records no range: the run
+  says at launch that it is no evidence, and with `--kata` posts nothing.
+  Records written before this change have no range and are passed over, so a
+  branch reviewed under an older tag is reviewed once more. Two reviews of
+  jibot-code#fxse raised the missing scope as SUBSTANTIVE.
 - `--fixed N`, `--rebutted N` and `--kata <issue>` fill in and post the line;
   `--evidence` prints or posts it for a later HEAD with no review, and
   refuses when the newest recorded review is of a commit `origin`'s default
@@ -337,8 +353,7 @@ which upstream has not merged.
   resolution changed the code, a re-application with other indentation or
   in another identical block is refused (exit 3). stderr and the posted
   comment name the original reviewed head and the commit that matched it.
-  A record carries no review scope, so a narrow review transfers as it
-  would on HEAD's own history. kata is
+  kata is
   called as `kata comment <issue> --body-file F --idempotency-key K --agent`,
   `FRESHEYES_KATA_BIN` names another binary (the tests' fake).
 

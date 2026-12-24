@@ -23,15 +23,31 @@ the commit HEAD named when the pass was launched, one file per run. The record
 with the most findings speaks for a commit. A delta refuses after another
 delta, and a second delta from the same review.
 
+Each record names the range its review examined (jibot-code#nc0c): range_base,
+the merge base of HEAD with the ref of a whole-branch scope (`git diff
+<ref>...HEAD`), or for a delta the range_base of the review it follows. A
+record without one reviewed something narrower (staged changes, the tip
+commit, one file) and is never evidence for the branch. A record covers the
+branch when its range_base is on the branch it lands on: a default-branch
+candidate (git config fresheyes.baseRef, origin/HEAD, origin/main,
+origin/master). With no origin and no fresheyes.baseRef there is nothing to
+measure against, and any recorded range counts.
+
 Usage:
   fresheyes-evidence.py count <result-file> <passed|failed>
       Print "blocker=N substantive=N" for one review result.
+  fresheyes-evidence.py scope-range <scope text>
+      Print "<base oid> <ref>" when the scope reviews the whole branch
+      against <ref> (every `git diff` in it is `git diff <ref>...HEAD`);
+      otherwise print nothing and exit 1.
   fresheyes-evidence.py finish --oid O --provider P --handle H --result F
-                               --verdict V [--since S] --fixed N --rebutted N
-      Count the result, write the record for O and print the evidence line.
+                               --verdict V [--since S] [--range-base B --range-ref R]
+                               --fixed N --rebutted N
+      Count the result, write the record for O and, when the record covers
+      the branch, print the evidence line.
   fresheyes-evidence.py line --fixed N --rebutted N
       Print the evidence line for HEAD from the newest record on HEAD's
-      history; on stderr, name the reviewed commit when it is not HEAD. With
+      history that covers the branch; on stderr, name the reviewed commit when it is not HEAD. With
       none there that origin's default branch lacks, accept a record whose
       whole change matches a branch commit's by patch id (a rebase).
   fresheyes-evidence.py delta-check --since S
@@ -112,6 +128,8 @@ def load(path, oid=None):
             return None
     if rec.get("provider") not in PROVIDERS:
         return None
+    if "range_base" in rec and not OID_RE.match(str(rec["range_base"])):
+        return None
     return rec
 
 
@@ -128,15 +146,20 @@ def records_of(oid):
     return [rec for rec in found if rec]
 
 
-def read_record(oid):
-    """The record that speaks for a commit: the one with the most findings, so
-    a narrower or cleaner later review cannot hide a BLOCKER an earlier one
-    found; among equals, the newest."""
-    recs = records_of(oid)
+def best(recs):
+    """The record that speaks among several: the one with the most findings,
+    so a cleaner later review cannot hide a BLOCKER an earlier one found;
+    among equals, the newest. None for none."""
+    recs = list(recs)
     if not recs:
         return None
     return max(recs, key=lambda r: (r["total_blocker"] + r["total_substantive"],
                                     r["total_blocker"], r.get("at", "")))
+
+
+def read_record(oid):
+    """The record that speaks for a commit, whatever its range."""
+    return best(records_of(oid))
 
 
 def all_records():
@@ -235,7 +258,7 @@ def cmd_count(argv):
 
 def cmd_finish(argv):
     opts = parse_opts(argv, ("oid", "provider", "handle", "result", "verdict",
-                             "since", "fixed", "rebutted"))
+                             "since", "range-base", "range-ref", "fixed", "rebutted"))
     oid = opts.get("oid", "")
     if not OID_RE.match(oid):
         die("--oid must be a full commit id, got '%s'" % oid)
@@ -248,6 +271,12 @@ def cmd_finish(argv):
     since = opts.get("since", "")
     if since and not OID_RE.match(since):
         die("--since must be a full commit id, got '%s'" % since)
+    range_base = opts.get("range-base", "")
+    if range_base and not OID_RE.match(range_base):
+        die("--range-base must be a full commit id, got '%s'" % range_base)
+    if since and range_base:
+        die("--range-base is for a whole-branch review; a delta (--since) takes the "
+            "range of the review it follows")
     fixed = need_count(opts, "fixed")
     rebutted = need_count(opts, "rebutted")
     try:
@@ -266,7 +295,13 @@ def cmd_finish(argv):
         "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     if since:
-        prior = read_record(since)
+        # The delta continues the whole-branch review it follows when there is
+        # one; a delta after a narrower review stays narrow.
+        prior = best(r for r in records_of(since) if r.get("range_base")) or read_record(since)
+        if prior and prior.get("range_base"):
+            rec["range_base"] = prior["range_base"]
+            if prior.get("range_ref"):
+                rec["range_ref"] = prior["range_ref"]
         rec["since"] = since
         rec["pass"] = (prior["pass"] if prior else 1) + 1
         rec["total_blocker"] = (prior["total_blocker"] if prior else 0) + blocker
@@ -275,6 +310,11 @@ def cmd_finish(argv):
         rec["pass"] = 1
         rec["total_blocker"] = blocker
         rec["total_substantive"] = substantive
+        if range_base:
+            rec["range_base"] = range_base
+            ref = opts.get("range-ref", "")
+            if ref:
+                rec["range_ref"] = ref
     try:
         write_record(rec)
     except OSError as exc:
@@ -282,6 +322,10 @@ def cmd_finish(argv):
         # loses its record.
         print("fresheyes-evidence: could not write the findings record: %s" % exc,
               file=sys.stderr)
+    why = not_covering(rec, *landed_bases())
+    if why:
+        print("fresheyes-evidence: no evidence line: %s" % why, file=sys.stderr)
+        return 0
     print(evidence_line(rec, oid, fixed, rebutted))
     return 0
 
@@ -302,12 +346,108 @@ def landed_bases():
     target = (git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD") or "").strip()
     candidates = [target] if target else []
     candidates += ["refs/remotes/origin/main", "refs/remotes/origin/master"]
+    known = bool(target) or git("remote", "get-url", "origin") is not None
+    # A repository that lands on another branch names it (jibot-code#nc0c).
+    configured = (git("config", "--get", "fresheyes.baseRef") or "").strip()
+    if configured:
+        full = (git("rev-parse", "--verify", "--quiet", "--symbolic-full-name", configured) or "").strip()
+        candidates.insert(0, full or configured)
     bases = []
     for ref in candidates:
         if ref not in bases and commit_of(ref):
             bases.append(ref)
-    known = bool(target) or git("remote", "get-url", "origin") is not None
     return bases, known
+
+
+def not_covering(rec, bases, known):
+    """None when rec's review covered the branch's whole change against the
+    branch it lands on; otherwise why not (jibot-code#nc0c). The review's
+    range starts at range_base, so it covers every commit of the branch when
+    range_base is on a default-branch candidate."""
+    base = rec.get("range_base")
+    if not base:
+        return ("the review of %s (run %s) did not review the branch's whole change: "
+                "its scope was not `git diff <default branch>...HEAD` (a staged, "
+                "single-commit or single-file review, or one recorded before fresheyes "
+                "recorded review ranges)" % (rec["oid"], rec.get("handle") or "unknown"))
+    if not bases:
+        if known:
+            return ("origin is configured but none of origin/HEAD, origin/main and "
+                    "origin/master resolves, so it cannot tell whether the review of %s "
+                    "covered the branch; fetch origin and retry" % rec["oid"])
+        # Nothing to land on and no origin: nothing to measure against.
+        return None
+    errors = []
+    for ref in bases:
+        # 0: ref holds the range's start; 1: it does not; anything else is an
+        # error, and an error cannot show the review covered the branch.
+        status = git_status("merge-base", "--is-ancestor", base, ref)
+        if status == 0:
+            return None
+        if status != 1:
+            errors.append("%s (git merge-base exited %d)" % (ref, status))
+    if errors:
+        return ("could not tell whether the review of %s covered the branch: could not "
+                "tell whether %s holds the start of its range %s"
+                % (rec["oid"], " or ".join(errors), base))
+    return ("the review of %s (run %s) reviewed the change from %s%s, which %s does not "
+            "hold: it left out part of the branch's change against the branch it lands "
+            "on" % (rec["oid"], rec.get("handle") or "unknown", base,
+                    " (%s)" % rec["range_ref"] if rec.get("range_ref") else "",
+                    " or ".join(bases)))
+
+
+def covering(oid, bases, known):
+    """The record that speaks for oid among those that cover the branch."""
+    return best(r for r in records_of(oid) if not_covering(r, bases, known) is None)
+
+
+SCOPE_DIFF = re.compile(r"\bgit\s+diff\b([^\n&;|()`]*)")
+BRANCH_RANGE = re.compile(r"^(?P<ref>[^\s.\-][^\s]*?)\.\.\.(?:HEAD)?\.?$")
+
+
+def scope_range(scope, head):
+    """(range base, ref) when every `git diff` in the scope is `git diff
+    <ref>...HEAD` with nothing else, all against one merge base; else None."""
+    found = SCOPE_DIFF.findall(scope)
+    if not found:
+        return None
+    result = None
+    for args in found:
+        tokens = [t.strip(",;:'\"") for t in args.split()]
+        # A sentence may go on after the command: stop at the first token that
+        # ends one ("HEAD." or "HEAD,"), keeping it.
+        kept = []
+        for raw, tok in zip(args.split(), tokens):
+            kept.append(tok)
+            if raw.endswith((".", ",", ";", ":")) and not raw.endswith("..."):
+                break
+        if len(kept) != 1:
+            return None
+        match = BRANCH_RANGE.match(kept[0])
+        if not match:
+            return None
+        ref = match.group("ref")
+        if not commit_of(ref):
+            return None
+        base = merge_base(ref, head)
+        if not base or (result and result[0] != base):
+            return None
+        result = (base, ref)
+    return result
+
+
+def cmd_scope_range(argv):
+    if len(argv) != 1:
+        die("usage: scope-range <scope text>")
+    head = commit_of("HEAD")
+    if not head:
+        return 1
+    found = scope_range(argv[0], head)
+    if not found:
+        return 1
+    print("%s %s" % found)
+    return 0
 
 
 def patch_id(base, oid):
@@ -360,7 +500,8 @@ def rebased_match(head, history, bases):
     findings, as read_record() rules for one commit."""
     on_history = set(history)
     eligible = []
-    for oid in sorted({rec["oid"] for rec in all_records()}):
+    covers = [rec["oid"] for rec in all_records() if not_covering(rec, bases, True) is None]
+    for oid in sorted(set(covers)):
         if oid in on_history or not commit_of(oid):
             continue
         # 1 from every candidate: none holds it. 0 is a landed review, and an
@@ -389,7 +530,7 @@ def rebased_match(head, history, bases):
             pid = patch_id(head_base, commit)
             matched = [oid for oid_base, oid in nominated.get(pid, [])
                        if same_change(oid_base, oid, head_base, commit)]
-            recs = [(read_record(oid), oid) for oid in matched]
+            recs = [(covering(oid, bases, True), oid) for oid in matched]
             recs = [(rec, oid) for rec, oid in recs if rec]
             if recs:
                 rec, oid = max(recs, key=lambda pair: (
@@ -407,17 +548,22 @@ def cmd_line(argv):
     if not head:
         die("no HEAD commit in %s" % os.getcwd())
     history = (git("rev-list", "--max-count=%d" % HISTORY_LIMIT, head) or "").split()
+    bases, known = landed_bases()
     found = None
+    narrow = None
     for oid in history:
-        rec = read_record(oid)
+        rec = covering(oid, bases, known)
         if rec:
             found = (oid, rec)
             break
+        if narrow is None:
+            others = records_of(oid)
+            if others:
+                narrow = not_covering(best(others), bases, known)
     refusal = None
     if found and found[0] == head:
         print(evidence_line(found[1], head, fixed, rebutted))
         return 0
-    bases, known = landed_bases()
     if found:
         oid, rec = found
         if known and not bases:
@@ -443,6 +589,10 @@ def cmd_line(argv):
                   file=sys.stderr)
             print(evidence_line(rec, head, fixed, rebutted))
             return 0
+    elif narrow:
+        refusal = ("no whole-branch review is recorded on HEAD's history: %s. Review the "
+                   "branch: fresheyes.sh --gpt 'Review the changes between origin/main and "
+                   "this branch using git fetch origin && git diff origin/main...HEAD'" % narrow)
     else:
         refusal = ("no fresheyes review is recorded for HEAD or the %d commits before it; "
                    "run a review first" % (HISTORY_LIMIT - 1))
@@ -494,10 +644,10 @@ def cmd_delta_check(argv):
 
 def main():
     if len(sys.argv) < 2:
-        die("usage: count|finish|line|delta-check ...")
+        die("usage: count|scope-range|finish|line|delta-check ...")
     command, argv = sys.argv[1], sys.argv[2:]
     handlers = {"count": cmd_count, "finish": cmd_finish, "line": cmd_line,
-                "delta-check": cmd_delta_check}
+                "delta-check": cmd_delta_check, "scope-range": cmd_scope_range}
     if command not in handlers:
         die("unknown command: %s" % command)
     return handlers[command](argv)

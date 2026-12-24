@@ -86,6 +86,10 @@ git -C "$REPO" config user.name test
 printf 'one\n' > "$REPO/a.txt"
 git -C "$REPO" add a.txt
 git -C "$REPO" commit -qm first
+ROOT_OID="$(git -C "$REPO" rev-parse HEAD)"
+# A whole-branch scope (jibot-code#nc0c): only such a review is evidence. With
+# no origin there is nothing to measure the range against; with one, ROOT_OID is on it.
+BRANCH_SCOPE="Review the changes using git diff $ROOT_OID...HEAD"
 
 commit_change() {
   printf '%s\n' "$1" >> "$REPO/a.txt"
@@ -185,7 +189,7 @@ got="$(python3 "$HELPER" count "$TEST_TMP/count-failed.md" passed)"
 # --- 2. a full review prints the line for HEAD at launch and records it ---
 H1="$(commit_change second)"
 write_review FAILED '- **critical** `a.txt:1` - broken' '- **major** `a.txt:2` - wrong' '- **minor** `a.txt:3` - small'
-run_fe full --foreground --gpt "Review a.txt."
+run_fe full --foreground --gpt "$BRANCH_SCOPE"
 [[ "$status" -eq 0 ]] || { cat "$TEST_TMP/full.stderr" >&2; fail "full review exited $status"; }
 expect_line "$TEST_TMP/full.stdout" "review: fresheyes --gpt pass=1 blocker=1 substantive=1 fixed=0 rebutted=0 oid=$H1"
 ls "$REPO/.git/fresheyes/reviews/$H1/"*.json >/dev/null 2>&1 || fail "the full review wrote no findings record for $H1"
@@ -199,13 +203,13 @@ run_fe local --foreground --local "Review a.txt."
 [[ "$status" -eq 0 ]] || { cat "$TEST_TMP/local.stderr" >&2; fail "local review exited $status"; }
 if grep -q '^review: ' "$TEST_TMP/local.stdout"; then fail "a --local review printed an evidence line"; fi
 [[ ! -e "$REPO/.git/fresheyes" ]] || fail "a --local review wrote a findings record"
-run_fe full-again --foreground --gpt "Review a.txt."
+run_fe full-again --foreground --gpt "$BRANCH_SCOPE"
 
 # --- 3. --kata posts the line; --fixed and --rebutted fill in its counts ---
 cat > "$TEST_TMP/rebuttals.md" <<'EOF'
 - Finding: a.txt:2 is wrong. Rebuttal: it is meant to be; see the README.
 EOF
-run_fe posted --foreground --gpt --kata proj#ab12 --fixed 1 --rebutted 1 --rebuttals "$TEST_TMP/rebuttals.md" "Review a.txt."
+run_fe posted --foreground --gpt --kata proj#ab12 --fixed 1 --rebutted 1 --rebuttals "$TEST_TMP/rebuttals.md" "$BRANCH_SCOPE"
 [[ "$status" -eq 0 ]] || { cat "$TEST_TMP/posted.stderr" >&2; fail "--kata review exited $status"; }
 want="review: fresheyes --gpt pass=1 blocker=1 substantive=1 fixed=1 rebutted=1 oid=$H1"
 grep -Fq "$want" "$TEST_TMP/posted.stdout" || fail "--kata review did not print '$want'"
@@ -231,7 +235,7 @@ grep -q '"evidence_posted":true' "$TEST_TMP"/posted-logs/fresheyes-*.log.status.
 
 # A failed post is reported and recorded; the review itself still succeeds.
 : > "$TEST_TMP/kata.fail"
-run_fe post-fails --foreground --gpt --kata proj#ab12 "Review a.txt."
+run_fe post-fails --foreground --gpt --kata proj#ab12 "$BRANCH_SCOPE"
 rm -f "$TEST_TMP/kata.fail"
 [[ "$status" -eq 0 ]] || fail "a failed kata post changed the review's exit status to $status"
 grep -Fq "could not post the evidence line to proj#ab12 (kata exit 7)" "$TEST_TMP/post-fails.stderr" \
@@ -271,7 +275,7 @@ expect_refusal delta-no-record "no fresheyes review is recorded for $H_UNREVIEWE
 # A review with only SUBSTANTIVE findings: no blocker to fix, so no delta.
 H2="$(git -C "$REPO" rev-parse HEAD)"
 write_review FAILED '- **major** `a.txt:2` - wrong'
-run_fe no-blocker --foreground --gpt "Review a.txt."
+run_fe no-blocker --foreground --gpt "$BRANCH_SCOPE"
 [[ "$status" -eq 0 ]] || fail "no-blocker review exited $status"
 expect_line "$TEST_TMP/no-blocker.stdout" "review: fresheyes --gpt pass=1 blocker=0 substantive=1 fixed=0 rebutted=0 oid=$H2"
 commit_change substantive-fix >/dev/null
@@ -282,7 +286,7 @@ grep -Fq -- "--evidence --fixed N" "$TEST_TMP/delta-no-blocker.stderr" \
 # --- 6. after a BLOCKER, the delta runs and its line is cumulative ---
 H3="$(git -C "$REPO" rev-parse HEAD)"
 write_review FAILED '- **critical** `a.txt:1` - broken' '- **major** `a.txt:2` - wrong'
-run_fe blocker --foreground --gpt "Review a.txt."
+run_fe blocker --foreground --gpt "$BRANCH_SCOPE"
 expect_line "$TEST_TMP/blocker.stdout" "review: fresheyes --gpt pass=1 blocker=1 substantive=1 fixed=0 rebutted=0 oid=$H3"
 H4="$(commit_change blocker-fix)"
 write_review PASSED '- **minor** `a.txt:9` - small'
@@ -300,12 +304,19 @@ expect_refusal delta-of-delta "was itself a delta pass" --foreground --gpt --sin
 # A finding the delta raises adds to the totals of the review it follows.
 H5="$(git -C "$REPO" rev-parse HEAD)"
 write_review FAILED '- **critical** `a.txt:1` - broken' '- **major** `a.txt:2` - wrong'
-run_fe blocker-b --foreground --gpt "Review a.txt."
+run_fe blocker-b --foreground --gpt "$BRANCH_SCOPE"
 # A later, narrower review of the same commit that finds nothing does not
-# replace the record that found the BLOCKER.
+# replace the record that found the BLOCKER, and is no evidence line itself
+# (jibot-code#nc0c).
 write_review PASSED
-run_fe narrow-b --foreground --gpt "Review README only."
-expect_line "$TEST_TMP/narrow-b.stdout" "review: fresheyes --gpt pass=1 blocker=0 substantive=0 fixed=0 rebutted=0 oid=$H5"
+rm -f "$TEST_TMP/kata.calls"
+run_fe narrow-b --foreground --gpt --kata proj#ab12 "Review README only."
+[[ "$status" -eq 0 ]] || fail "narrow-b exited $status"
+if grep -q '^review: ' "$TEST_TMP/narrow-b.stdout"; then fail "a narrow review printed an evidence line"; fi
+[[ ! -e "$TEST_TMP/kata.calls" ]] || fail "a narrow review posted an evidence line"
+grep -Fq "not a whole-branch review" "$TEST_TMP/narrow-b.stderr" || fail "a narrow review's launch does not warn that it is no evidence"
+grep -Fq "did not cover the branch's whole change, so no evidence line was posted" "$TEST_TMP/narrow-b.stderr" \
+  || fail "a narrow review with --kata does not say why nothing was posted"
 H5b="$(commit_change blocker-fix-b)"
 write_review FAILED '- **critical** `a.txt:1` - the fix broke this'
 run_fe delta-finds --foreground --gpt --since "$H5"
@@ -431,7 +442,7 @@ git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
 git -C "$REPO" checkout -q -b feat
 RB_F1="$(commit_change feat-change)"
 write_review FAILED "- **major** a substantive finding"
-run_fe rb-review --foreground --gpt "Review a.txt."
+run_fe rb-review --foreground --gpt "Review the branch: git fetch origin && git diff origin/main...HEAD"
 [[ "$status" -eq 0 ]] || { cat "$TEST_TMP/rb-review.stderr" >&2; fail "rebase case: the review exited $status"; }
 RB_F2="$(commit_change fix-after-review)"
 # origin/main moves with a change to another file, and the branch is rebased
@@ -462,7 +473,7 @@ git -C "$REPO" checkout -q -b feat2 "$RB_BASE"
 sed 's/^one$/one-feat/' "$REPO/a.txt" > "$REPO/a.tmp" && mv "$REPO/a.tmp" "$REPO/a.txt"
 git -C "$REPO" commit -qam feat2-change
 write_review PASSED
-run_fe rb2-review --foreground --gpt "Review a.txt."
+run_fe rb2-review --foreground --gpt "Review the branch: git fetch origin && git diff origin/main...HEAD"
 [[ "$status" -eq 0 ]] || { cat "$TEST_TMP/rb2-review.stderr" >&2; fail "conflict case: the review exited $status"; }
 git -C "$REPO" checkout -q main
 sed 's/^one$/one-main/' "$REPO/a.txt" > "$REPO/a.tmp" && mv "$REPO/a.tmp" "$REPO/a.txt"
@@ -502,7 +513,8 @@ rec_for() {  # rec_for <oid> <PASSED|FAILED> [bullets...]: record one review of 
   shift 2
   write_review "$verdict" "$@"
   (cd "$REPO" && python3 "$HELPER" finish --oid "$oid" --provider gpt --handle "h-$oid-$verdict" \
-    --result "$TEST_TMP/review.md" --verdict "$(printf '%s' "$verdict" | tr 'A-Z' 'a-z')") >/dev/null
+    --result "$TEST_TMP/review.md" --verdict "$(printf '%s' "$verdict" | tr 'A-Z' 'a-z')" \
+    --range-base "$(git merge-base "$oid" refs/remotes/origin/main)" --range-ref origin/main) >/dev/null
 }
 line_in() {  # line_in <dir> <name>: the helper's line in <dir>; status in $status
   set +e
@@ -659,6 +671,127 @@ line_in "$REPO" context
 [[ "$status" -eq 0 ]] || fail "a clean rebase over a nearby same-file edit was refused (exit $status): $(cat "$TEST_TMP/context.stderr")"
 grep -Fq "reviewed head $CX_R" "$TEST_TMP/context.stderr" || fail "the same-file rebase does not name the reviewed head"
 
+# --- jibot-code#nc0c: only a review of the branch's whole change is evidence ---
+# scope-range reads the range from the scope's git diff commands.
+fresh_repo scope-repo
+SC_BASE="$(git -C "$REPO" rev-parse HEAD)"
+git -C "$REPO" checkout -q -b sc
+commit_change sc-one >/dev/null
+commit_change sc-two >/dev/null
+scope_is() {  # scope_is <want: base ref, or empty> <scope text>
+  local got
+  got="$(cd "$REPO" && python3 "$HELPER" scope-range "$2" || true)"
+  [[ "$got" == "$1" ]] || fail "scope-range '$2': got '$got', want '$1'"
+}
+scope_is "$SC_BASE origin/main" "Review the changes between origin/main and this branch using git fetch origin && git diff origin/main...HEAD"
+scope_is "$SC_BASE origin/main" "Review git diff origin/main...HEAD. Then read the tests."
+scope_is "$SC_BASE origin/main" 'Review `git diff origin/main...`'
+scope_is "" "Review the staged changes using git diff --cached."
+scope_is "" "Review the staged changes using git diff --cached. If nothing is staged, review the most recent commit using git show HEAD."
+scope_is "" "Review a.txt only."
+scope_is "" "Review git diff origin/main...HEAD -- a.txt"
+scope_is "" "Review git diff origin/main..HEAD"
+scope_is "" "Review git diff origin/main...HEAD and git diff --cached"
+scope_is "" "Review git diff no-such-ref...HEAD"
+scope_is "$(git -C "$REPO" rev-parse HEAD~1) HEAD~1" "Review git diff HEAD~1...HEAD"
+
+# A passing staged-only, tip-commit or single-file review of the branch yields
+# no evidence line, launched or recomputed.
+write_review PASSED
+rm -f "$TEST_TMP/kata.calls"
+for narrow_scope in "Review the staged changes using git diff --cached." \
+                    "Review the most recent commit using git show HEAD." \
+                    "Review a.txt only."; do
+  run_fe sc-narrow --foreground --gpt --kata proj#ab12 "$narrow_scope"
+  [[ "$status" -eq 0 ]] || { cat "$TEST_TMP/sc-narrow.stderr" >&2; fail "narrow review '$narrow_scope' exited $status"; }
+  if grep -q '^review: ' "$TEST_TMP/sc-narrow.stdout"; then fail "narrow review '$narrow_scope' printed an evidence line"; fi
+done
+[[ ! -e "$TEST_TMP/kata.calls" ]] || fail "a narrow review posted an evidence line"
+run_fe sc-evidence --evidence --kata proj#ab12
+[[ "$status" -eq 3 ]] || fail "--evidence over narrow reviews only exited $status, want 3"
+grep -Fq "did not review the branch's whole change" "$TEST_TMP/sc-evidence.stderr" \
+  || fail "--evidence over narrow reviews does not say why: $(cat "$TEST_TMP/sc-evidence.stderr")"
+[[ ! -s "$TEST_TMP/sc-evidence.stdout" ]] || fail "--evidence over narrow reviews printed a line"
+[[ ! -e "$TEST_TMP/kata.calls" ]] || fail "--evidence over narrow reviews posted"
+
+# A whole-branch-shaped scope that starts above the default branch (only the
+# tip commit) is no evidence either.
+run_fe sc-tip --foreground --gpt "Review git diff HEAD~1...HEAD"
+[[ "$status" -eq 0 ]] || fail "sc-tip exited $status"
+if grep -q '^review: ' "$TEST_TMP/sc-tip.stdout"; then fail "a review of the tip commit alone printed an evidence line"; fi
+grep -Fq "which refs/remotes/origin/main does not hold" "$TEST_TMP/sc-tip.stderr" \
+  || fail "the tip-only review does not say why it is no evidence: $(cat "$TEST_TMP/sc-tip.stderr")"
+
+# The control: the whole-branch review is evidence, and records its range.
+SC_HEAD="$(git -C "$REPO" rev-parse HEAD)"
+run_fe sc-branch --foreground --gpt "Review the changes between origin/main and this branch using git fetch origin && git diff origin/main...HEAD"
+[[ "$status" -eq 0 ]] || { cat "$TEST_TMP/sc-branch.stderr" >&2; fail "sc-branch exited $status"; }
+expect_line "$TEST_TMP/sc-branch.stdout" "review: fresheyes --gpt pass=1 blocker=0 substantive=0 fixed=0 rebutted=0 oid=$SC_HEAD"
+grep -lq "\"range_base\": \"$SC_BASE\"" "$REPO/.git/fresheyes/reviews/$SC_HEAD/"*.json \
+  || fail "the whole-branch record does not name its range base"
+
+# A narrow review at a later HEAD does not stop --evidence finding the
+# whole-branch review below it.
+commit_change sc-three >/dev/null
+run_fe sc-later-narrow --foreground --gpt "Review a.txt only."
+run_fe sc-evidence-2 --evidence
+[[ "$status" -eq 0 ]] || fail "--evidence over a narrow review above a whole-branch one exited $status: $(cat "$TEST_TMP/sc-evidence-2.stderr")"
+grep -Fq "reviewed head $SC_HEAD" "$TEST_TMP/sc-evidence-2.stderr" || fail "--evidence did not fall through to the whole-branch review"
+
+# A record from before ranges were recorded (no range_base) is no evidence.
+fresh_repo legacy-repo
+git -C "$REPO" checkout -q -b lg
+LG_R="$(commit_change legacy-change)"
+write_review PASSED
+(cd "$REPO" && python3 "$HELPER" finish --oid "$LG_R" --provider gpt --handle legacy \
+  --result "$TEST_TMP/review.md" --verdict passed) >"$TEST_TMP/legacy-finish.stdout" 2>"$TEST_TMP/legacy-finish.stderr"
+[[ ! -s "$TEST_TMP/legacy-finish.stdout" ]] || fail "finish without a range printed a line"
+line_in "$REPO" legacy
+[[ "$status" -eq 3 ]] || fail "a record with no range was accepted (exit $status)"
+
+# A delta after a narrow BLOCKER review stays narrow; after a whole-branch one
+# it carries the range (section 6 is the control).
+LG_FIX="$(commit_change legacy-fix)"
+write_review FAILED '- **critical** `a.txt:1` - broken'
+(cd "$REPO" && python3 "$HELPER" finish --oid "$LG_FIX" --provider gpt --handle narrow-blocker \
+  --result "$TEST_TMP/review.md" --verdict failed) >/dev/null 2>&1
+commit_change legacy-fix-2 >/dev/null
+write_review PASSED
+run_fe lg-delta --foreground --gpt --since "$LG_FIX"
+[[ "$status" -eq 0 ]] || { cat "$TEST_TMP/lg-delta.stderr" >&2; fail "lg-delta exited $status"; }
+if grep -q '^review: ' "$TEST_TMP/lg-delta.stdout"; then fail "a delta after a narrow review printed an evidence line"; fi
+
+# A narrow record is not matched after a rebase either.
+fresh_repo rb-narrow-repo
+git -C "$REPO" checkout -q -b rn
+RN_R="$(commit_change rn-change)"
+write_review PASSED
+(cd "$REPO" && python3 "$HELPER" finish --oid "$RN_R" --provider gpt --handle rn \
+  --result "$TEST_TMP/review.md" --verdict passed) >/dev/null 2>&1
+move_main
+git -C "$REPO" checkout -q rn
+git -C "$REPO" rebase -q main
+line_in "$REPO" rb-narrow
+[[ "$status" -eq 3 ]] || fail "a narrow record matched by patch id after a rebase (exit $status)"
+rec_for "$RN_R" PASSED
+line_in "$REPO" rb-narrow-control
+[[ "$status" -eq 0 ]] || fail "rb-narrow control: the whole-branch record did not match (exit $status): $(cat "$TEST_TMP/rb-narrow-control.stderr")"
+
+# A repository that lands on another branch names it with fresheyes.baseRef.
+fresh_repo baseref-repo
+git -C "$REPO" checkout -q -b fleet
+commit_change fleet-only >/dev/null
+git -C "$REPO" update-ref refs/remotes/origin/fleet HEAD
+git -C "$REPO" checkout -q -b on-fleet
+BR_HEAD="$(commit_change on-fleet-change)"
+write_review PASSED
+run_fe br-review --foreground --gpt "Review git diff origin/fleet...HEAD"
+if grep -q '^review: ' "$TEST_TMP/br-review.stdout"; then fail "a review against a branch origin/main lacks was evidence without fresheyes.baseRef"; fi
+git -C "$REPO" config fresheyes.baseRef origin/fleet
+line_in "$REPO" baseref
+[[ "$status" -eq 0 ]] || fail "fresheyes.baseRef did not admit the review against it (exit $status): $(cat "$TEST_TMP/baseref.stderr")"
+expect_line "$TEST_TMP/baseref.stdout" "review: fresheyes --gpt pass=1 blocker=0 substantive=0 fixed=0 rebutted=0 oid=$BR_HEAD"
+
 REPO="$MAIN_REPO"
 
 # --- 8. a detached review: the child names the parent's HEAD, and the poller hands back the line ---
@@ -698,7 +831,7 @@ check_detached() {
   rm -f "$RELEASE" "$TEST_TMP/kata.calls"
   write_review PASSED
   rm -f "$TEST_TMP/kata.env"
-  RUN_DETACH="$method" KATA_SERVER=http://kata.test:1 run_fe "$name" --gpt --kata proj#ab12 "Review a.txt."
+  RUN_DETACH="$method" KATA_SERVER=http://kata.test:1 run_fe "$name" --gpt --kata proj#ab12 "$BRANCH_SCOPE"
   [[ "$status" -eq 0 ]] || { cat "$TEST_TMP/$name.stderr" >&2; fail "$name: launch exited $status"; }
   handle="$(sed -n 's/^FRESHPID=//p' "$TEST_TMP/$name.stdout")"
   [[ -n "$handle" ]] || fail "$name: no FRESHPID"
