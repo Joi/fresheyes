@@ -418,8 +418,10 @@ done
 The four files that run `fresheyes.sh` with a fake provider (the Claude and
 GPT provider tests, detach and handle-binding) run it from a directory that is
 in no git repository, through `tests/lib/store-guard.sh`, and each fails at its
-end if the checkout's own `fresheyes/reviews` store gained a record from one
-of its runs. Before that, each run of the loop left 31 zero-finding records on
+end if the checkout's own `fresheyes/reviews` store, or that of the
+repository it was started from, gained a record from one of its runs.
+`tests/fresheyes-store-guard-test.sh` tests that check against disposable
+repositories. Before that, each run of the loop left 31 zero-finding records on
 HEAD, and `--evidence` read them ahead of the real review (jibot-code#a6xk,
 jibot-code#fxse).
 

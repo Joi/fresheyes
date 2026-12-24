@@ -6,28 +6,48 @@
 # leaves a zero-finding record on the real HEAD, which can then speak for that
 # commit ahead of a real review (jibot-code#a6xk). store_guard_begin moves the
 # test into a directory that is not in any git repository; store_guard_check
-# fails the file if the repository's own store gained a record from one of its
-# runs anyway.
+# fails the file if a store it could have reached gained a record from one of
+# its runs anyway. Those stores are the checkout that holds the tests and the
+# repository the caller ran the test from, when that is another one.
 #
-# Needs ROOT_DIR and TEST_TMP set before either call.
-# This file lives under tests/lib/ so the tests/*.sh loop does not run it.
+# Needs ROOT_DIR and an absolute TEST_TMP set before either call.
+# This file lives under tests/lib/ so the tests/*.sh loop does not run it;
+# tests/fresheyes-store-guard-test.sh tests it.
 
 store_guard_fail() {
   printf 'FAIL: %s\n' "$*" >&2
   exit 1
 }
 
+# The trailing slash makes find enter a store that is itself a symlink, as the
+# evidence writer does.
 store_guard_list() {
-  [[ -n "$STORE_GUARD_DIR" && -d "$STORE_GUARD_DIR" ]] || return 0
-  find "$STORE_GUARD_DIR" -type f -name '*.json' 2>/dev/null | LC_ALL=C sort
+  local dir
+  while IFS= read -r dir; do
+    [[ -n "$dir" && -d "$dir" ]] || continue
+    find "$dir/" -type f -name '*.json' 2>/dev/null
+  done <<< "$STORE_GUARD_DIRS" | LC_ALL=C sort
+}
+
+store_guard_add_repo() {
+  local common store
+  common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
+  [[ -n "$common" ]] || return 0
+  store="$common/fresheyes/reviews"
+  case $'\n'"$STORE_GUARD_DIRS"$'\n' in
+    *$'\n'"$store"$'\n'*) ;;
+    *) STORE_GUARD_DIRS+="$store"$'\n' ;;
+  esac
 }
 
 store_guard_begin() {
-  local common
-  STORE_GUARD_DIR=""
-  if common="$(git -C "$ROOT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
-    STORE_GUARD_DIR="$common/fresheyes/reviews"
-  fi
+  case "$TEST_TMP" in
+    /*) ;;
+    *) store_guard_fail "store guard: TEST_TMP must be absolute, got '$TEST_TMP' (a relative TMPDIR?)" ;;
+  esac
+  STORE_GUARD_DIRS=""
+  store_guard_add_repo "$ROOT_DIR"
+  store_guard_add_repo "$PWD"
   STORE_GUARD_BEFORE="$TEST_TMP/store-guard-before.txt"
   store_guard_list > "$STORE_GUARD_BEFORE"
 
@@ -43,7 +63,7 @@ store_guard_begin() {
 
 store_guard_check() {
   local added path handle leaked=""
-  [[ -n "$STORE_GUARD_DIR" ]] || return 0
+  [[ -n "$STORE_GUARD_DIRS" ]] || return 0
   added="$(store_guard_list | LC_ALL=C comm -13 "$STORE_GUARD_BEFORE" -)"
   [[ -n "$added" ]] || return 0
   # Another session may run a real review in this clone meanwhile; only a
