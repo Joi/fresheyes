@@ -58,6 +58,9 @@ refuses on a `git merge-base` error instead of passing.
 (kata jibot-code#fxse): with no unlanded record on HEAD's history, it accepts
 a record whose whole change has the same patch id as HEAD's or an earlier
 branch commit's, and names both commits.
+`fleet-2026.12.24.5` takes that patch id from zero-context diffs, so a clean
+rebase over a nearby same-file edit still matches, and never matches a commit
+a default-branch candidate holds, such as a landed squash (jibot-code#fxse).
 
 This file exists only on the integration branch. It is not offered upstream.
 
