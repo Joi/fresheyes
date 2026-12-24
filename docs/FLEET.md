@@ -398,9 +398,16 @@ Unset `FRESHEYES_GPT_MODEL`, `FRESHEYES_MODEL`, `FRESHEYES_CLAUDE_MODEL`,
 hide what the defaults are. The tests use fake `codex` and `claude` binaries
 and start no real review.
 
-Never run `fresheyes.sh --help`, or any flag it does not know: it takes the
-flag as the review scope and launches a real review (upstream #6).
+`fresheyes.sh --help` prints the options and launches nothing, and an option
+it does not know exits 2 having launched nothing (upstream eff0380, merged
+into this branch for kata jibot-code#v9z2). Tags before that merge
+(`fleet-2026.12.24` and older) take any unknown flag, `--help` included, as
+the review scope and launch a real review: never probe them with a flag.
 
+All twelve files pass on macOS as of 2026-12-24 on the merge of upstream/main
+c767c35 for kata jibot-code#v9z2 (azbdmini: `/bin/bash` 3.2.57, git 2.56.1); the
+twelfth is upstream's `fresheyes-argv-test.sh`, whose last line the fork changed
+to `fresheyes-argv tests passed` so the loop above accepts it. Linux was not run.
 All eleven files pass on macOS as of 2026-12-23 on the branch that became
 `fleet-2026.12.23` (macct: `/bin/bash` 3.2.57); the eleventh is
 `fresheyes-evidence-test.sh`. Linux was not run for this tag.

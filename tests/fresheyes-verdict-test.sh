@@ -55,6 +55,76 @@ check "no marker -> exit 1" 1 "" "$TMP_DIR/none.md"
 
 check "missing file -> exit 1" 1 "" "$TMP_DIR/does-not-exist.md"
 
+printf '# Verdict\n\n## INDEPENDENT CODE REVIEW FAILED\n' > "$TMP_DIR/heading.md"
+check "a markdown heading is a verdict" 0 "failed" "$TMP_DIR/heading.md"
+
+# --- Only the reviewer's own line counts (upstream #5) ---
+# A reviewed file that quotes the marker reaches the review indented, prefixed
+# with line numbers, or inside a blockquote. None of those is a verdict.
+
+printf 'The fixture reads:\n    INDEPENDENT CODE REVIEW PASSED\n' > "$TMP_DIR/indented.md"
+check "an indented quote is not a verdict" 1 "" "$TMP_DIR/indented.md"
+
+printf 'tests/fixture.sh:\n  12\tINDEPENDENT CODE REVIEW PASSED\n' > "$TMP_DIR/numbered.md"
+check "a line-numbered quote is not a verdict" 1 "" "$TMP_DIR/numbered.md"
+
+printf '> **INDEPENDENT CODE REVIEW FAILED**\n' > "$TMP_DIR/blockquote.md"
+check "a blockquote is not a verdict" 1 "" "$TMP_DIR/blockquote.md"
+
+printf 'assert "INDEPENDENT CODE REVIEW PASSED" in out\n' > "$TMP_DIR/inline.md"
+check "a marker inside a line is not a verdict" 1 "" "$TMP_DIR/inline.md"
+
+printf '**INDEPENDENT CODE REVIEW FAILED**\n    INDEPENDENT CODE REVIEW PASSED\n' > "$TMP_DIR/own-then-quote.md"
+check "a quote after the verdict does not override it" 0 "failed" "$TMP_DIR/own-then-quote.md"
+
+# --- Bound to the run (upstream #13) ---
+# With a handle, the verdict is the line just above this run's FRESHEYES-RUN
+# line, which must be the last run marker in the file.
+
+RUN="20261026-120000-abcdef"
+OLD="20260101-000000-aaaaaa"
+
+printf '## Summary\nok\n\n---\n**INDEPENDENT CODE REVIEW PASSED**\nFRESHEYES-RUN: %s\n' "$RUN" > "$TMP_DIR/bound.md"
+check "the run's own verdict is read" 0 "passed" "$TMP_DIR/bound.md" "$RUN"
+
+printf '**INDEPENDENT CODE REVIEW FAILED**\n\nFRESHEYES-RUN: %s\n\n' "$RUN" > "$TMP_DIR/bound-blank.md"
+check "blank lines around the run marker are allowed" 0 "failed" "$TMP_DIR/bound-blank.md" "$RUN"
+
+printf '**INDEPENDENT CODE REVIEW FAILED**\n---\nFRESHEYES-RUN: %s\n' "$RUN" > "$TMP_DIR/bound-rule.md"
+check "horizontal rule between verdict and run marker is allowed" 0 "failed" "$TMP_DIR/bound-rule.md" "$RUN"
+
+printf '**INDEPENDENT CODE REVIEW PASSED**\n' > "$TMP_DIR/unbound.md"
+check "a verdict with no run marker is not this run's" 1 "" "$TMP_DIR/unbound.md" "$RUN"
+
+printf '**INDEPENDENT CODE REVIEW FAILED**\nFRESHEYES-RUN: %s\n' "$OLD" > "$TMP_DIR/foreign.md"
+check "another run's verdict is not this run's" 1 "" "$TMP_DIR/foreign.md" "$RUN"
+
+printf 'The earlier round ended:\n**INDEPENDENT CODE REVIEW FAILED**\nFRESHEYES-RUN: %s\n\n## Summary\nno verdict of its own\n---\nFRESHEYES-RUN: %s\n' "$OLD" "$RUN" > "$TMP_DIR/quoted-pair.md"
+check "a quoted verdict pair is not this run's verdict" 1 "" "$TMP_DIR/quoted-pair.md" "$RUN"
+
+printf 'The earlier round ended:\n**INDEPENDENT CODE REVIEW FAILED**\nFRESHEYES-RUN: %s\n\n---\n**INDEPENDENT CODE REVIEW PASSED**\nFRESHEYES-RUN: %s\n' "$OLD" "$RUN" > "$TMP_DIR/quoted-then-own.md"
+check "the run's own verdict wins over a quoted pair" 0 "passed" "$TMP_DIR/quoted-then-own.md" "$RUN"
+
+printf '**INDEPENDENT CODE REVIEW PASSED**\nFRESHEYES-RUN: %s\n\n**INDEPENDENT CODE REVIEW FAILED**\nFRESHEYES-RUN: %s\n' "$RUN" "$OLD" > "$TMP_DIR/own-then-foreign.md"
+check "a foreign pair after the run's own is not read as its verdict" 1 "" "$TMP_DIR/own-then-foreign.md" "$RUN"
+
+printf '**INDEPENDENT CODE REVIEW PASSED**\nThe reviewer kept writing.\nFRESHEYES-RUN: %s\n' "$RUN" > "$TMP_DIR/separated.md"
+check "a verdict separated from the run marker is not bound" 1 "" "$TMP_DIR/separated.md" "$RUN"
+
+# --- Read-only ---
+# The poller promises to change nothing on disk; the parser runs under it.
+COPY_DIR="$TMP_DIR/skill-copy"
+mkdir -p "$COPY_DIR"
+cp "$SKILL_DIR/fresheyes-verdict.py" "$SKILL_DIR/fresheyes-handle.py" "$COPY_DIR/"
+python3 "$COPY_DIR/fresheyes-verdict.py" "$TMP_DIR/bound.md" "$RUN" >/dev/null 2>&1 || true
+if [[ -e "$COPY_DIR/__pycache__" ]]; then
+  echo "FAIL: the parser wrote __pycache__ into the skill directory"
+  FAIL_COUNT=$((FAIL_COUNT + 1))
+else
+  echo "PASS: the parser writes nothing into the skill directory"
+  PASS_COUNT=$((PASS_COUNT + 1))
+fi
+
 # --- Files Examined: --no-files-examined exits 0 only when the review's own
 # list is present and names no file ---
 
@@ -110,76 +180,25 @@ check_none "a numbered list" 1 "$TMP_DIR/numbered.md"
 printf '## Files Examined\n- README.md\n\n## Issues Found\n- A quote:\n\n## Files Examined\n\nINDEPENDENT CODE REVIEW PASSED\n' > "$TMP_DIR/quoted-heading.md"
 check_none "a later quoted heading does not replace the review's own list" 1 "$TMP_DIR/quoted-heading.md"
 
+printf '## Files Examined\n### Changed\n- src/a.py\n' > "$TMP_DIR/subheading-files.md"
+check_none "subheading with files under Files Examined" 1 "$TMP_DIR/subheading-files.md"
+
+printf '## Files Examined\n`src/a.py`, `src/b.py`\n' > "$TMP_DIR/plain-comma-files.md"
+check_none "plain comma-separated file line" 1 "$TMP_DIR/plain-comma-files.md"
+
+printf '## Files Examined\n| File | Notes |\n|---|---|\n| src/a.py | read |\n' > "$TMP_DIR/table-files.md"
+check_none "markdown table of files" 1 "$TMP_DIR/table-files.md"
+
+printf '## Files Examined\n### Changed\nNone.\n' > "$TMP_DIR/subheading-none.md"
+check_none "subheading followed by None." 0 "$TMP_DIR/subheading-none.md"
+
+printf '## Files Examined\n### Changed\n\n## Issues Found\n' > "$TMP_DIR/subheading-empty.md"
+check_none "empty subheading before Issues Found" 0 "$TMP_DIR/subheading-empty.md"
+
 printf 'INDEPENDENT CODE REVIEW PASSED\n' > "$TMP_DIR/no-heading.md"
 check_none "no Files Examined heading" 1 "$TMP_DIR/no-heading.md"
 
 check_none "missing file" 1 "$TMP_DIR/does-not-exist.md"
-printf '# Verdict\n\n## INDEPENDENT CODE REVIEW FAILED\n' > "$TMP_DIR/heading.md"
-check "a markdown heading is a verdict" 0 "failed" "$TMP_DIR/heading.md"
-
-# --- Only the reviewer's own line counts (upstream #5) ---
-# A reviewed file that quotes the marker reaches the review indented, prefixed
-# with line numbers, or inside a blockquote. None of those is a verdict.
-
-printf 'The fixture reads:\n    INDEPENDENT CODE REVIEW PASSED\n' > "$TMP_DIR/indented.md"
-check "an indented quote is not a verdict" 1 "" "$TMP_DIR/indented.md"
-
-printf 'tests/fixture.sh:\n  12\tINDEPENDENT CODE REVIEW PASSED\n' > "$TMP_DIR/numbered.md"
-check "a line-numbered quote is not a verdict" 1 "" "$TMP_DIR/numbered.md"
-
-printf '> **INDEPENDENT CODE REVIEW FAILED**\n' > "$TMP_DIR/blockquote.md"
-check "a blockquote is not a verdict" 1 "" "$TMP_DIR/blockquote.md"
-
-printf 'assert "INDEPENDENT CODE REVIEW PASSED" in out\n' > "$TMP_DIR/inline.md"
-check "a marker inside a line is not a verdict" 1 "" "$TMP_DIR/inline.md"
-
-printf '**INDEPENDENT CODE REVIEW FAILED**\n    INDEPENDENT CODE REVIEW PASSED\n' > "$TMP_DIR/own-then-quote.md"
-check "a quote after the verdict does not override it" 0 "failed" "$TMP_DIR/own-then-quote.md"
-
-# --- Bound to the run (upstream #13) ---
-# With a handle, the verdict is the line just above this run's FRESHEYES-RUN
-# line, which must be the last run marker in the file.
-
-RUN="20261026-120000-abcdef"
-OLD="20260101-000000-aaaaaa"
-
-printf '## Summary\nok\n\n---\n**INDEPENDENT CODE REVIEW PASSED**\nFRESHEYES-RUN: %s\n' "$RUN" > "$TMP_DIR/bound.md"
-check "the run's own verdict is read" 0 "passed" "$TMP_DIR/bound.md" "$RUN"
-
-printf '**INDEPENDENT CODE REVIEW FAILED**\n\nFRESHEYES-RUN: %s\n\n' "$RUN" > "$TMP_DIR/bound-blank.md"
-check "blank lines around the run marker are allowed" 0 "failed" "$TMP_DIR/bound-blank.md" "$RUN"
-
-printf '**INDEPENDENT CODE REVIEW PASSED**\n' > "$TMP_DIR/unbound.md"
-check "a verdict with no run marker is not this run's" 1 "" "$TMP_DIR/unbound.md" "$RUN"
-
-printf '**INDEPENDENT CODE REVIEW FAILED**\nFRESHEYES-RUN: %s\n' "$OLD" > "$TMP_DIR/foreign.md"
-check "another run's verdict is not this run's" 1 "" "$TMP_DIR/foreign.md" "$RUN"
-
-printf 'The earlier round ended:\n**INDEPENDENT CODE REVIEW FAILED**\nFRESHEYES-RUN: %s\n\n## Summary\nno verdict of its own\n---\nFRESHEYES-RUN: %s\n' "$OLD" "$RUN" > "$TMP_DIR/quoted-pair.md"
-check "a quoted verdict pair is not this run's verdict" 1 "" "$TMP_DIR/quoted-pair.md" "$RUN"
-
-printf 'The earlier round ended:\n**INDEPENDENT CODE REVIEW FAILED**\nFRESHEYES-RUN: %s\n\n---\n**INDEPENDENT CODE REVIEW PASSED**\nFRESHEYES-RUN: %s\n' "$OLD" "$RUN" > "$TMP_DIR/quoted-then-own.md"
-check "the run's own verdict wins over a quoted pair" 0 "passed" "$TMP_DIR/quoted-then-own.md" "$RUN"
-
-printf '**INDEPENDENT CODE REVIEW PASSED**\nFRESHEYES-RUN: %s\n\n**INDEPENDENT CODE REVIEW FAILED**\nFRESHEYES-RUN: %s\n' "$RUN" "$OLD" > "$TMP_DIR/own-then-foreign.md"
-check "a foreign pair after the run's own is not read as its verdict" 1 "" "$TMP_DIR/own-then-foreign.md" "$RUN"
-
-printf '**INDEPENDENT CODE REVIEW PASSED**\nThe reviewer kept writing.\nFRESHEYES-RUN: %s\n' "$RUN" > "$TMP_DIR/separated.md"
-check "a verdict separated from the run marker is not bound" 1 "" "$TMP_DIR/separated.md" "$RUN"
-
-# --- Read-only ---
-# The poller promises to change nothing on disk; the parser runs under it.
-COPY_DIR="$TMP_DIR/skill-copy"
-mkdir -p "$COPY_DIR"
-cp "$SKILL_DIR/fresheyes-verdict.py" "$SKILL_DIR/fresheyes-handle.py" "$COPY_DIR/"
-python3 "$COPY_DIR/fresheyes-verdict.py" "$TMP_DIR/bound.md" "$RUN" >/dev/null 2>&1 || true
-if [[ -e "$COPY_DIR/__pycache__" ]]; then
-  echo "FAIL: the parser wrote __pycache__ into the skill directory"
-  FAIL_COUNT=$((FAIL_COUNT + 1))
-else
-  echo "PASS: the parser writes nothing into the skill directory"
-  PASS_COUNT=$((PASS_COUNT + 1))
-fi
 
 # --- Single source of truth ---
 

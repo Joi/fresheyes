@@ -46,6 +46,40 @@ EVIDENCE_ONLY=0
 # can relaunch with identical arguments.
 ORIG_ARGS=("$@")
 
+usage() {
+  cat <<'USAGE'
+Usage: fresheyes.sh [--gpt|--claude|--local|--provider PROVIDER] [--manual|--automatic|--mode MODE]
+                    [--foreground] [--since COMMIT] [--rebuttals FILE]
+                    [--fixed N] [--rebutted N] [--kata REF] [--] ['scope text' ...]
+       fresheyes.sh --evidence [--fixed N] [--rebutted N] [--rebuttals FILE] [--kata REF]
+
+Launches an independent code review. Manual mode detaches by default and
+prints FRESHPID=<id>; --foreground (alias --no-detach) runs synchronously.
+
+  --gpt, --claude, --local,                reviewer (default: $FRESHEYES_PROVIDER or gpt);
+  --provider gpt|claude|local              --local needs FRESHEYES_LOCAL_BASE_URL and
+                                           FRESHEYES_LOCAL_MODEL and is advisory only
+  --manual, --automatic, --mode MODE       review mode (default: manual)
+  --foreground, --no-detach                run in the foreground
+  --since COMMIT                           review git diff COMMIT..HEAD (manual mode only);
+                                           refuses unless the review it follows found a BLOCKER
+  --rebuttals FILE                         declined prior findings and reasons (manual mode only)
+  --fixed N, --rebutted N                  counts for the evidence line (manual mode only)
+  --kata REF                               post the evidence line as a comment on REF
+  --evidence                               run no review: print (and with --kata post) the
+                                           evidence line for HEAD from the newest recorded review
+  -h, --help                               print this help and exit; launches nothing
+  --                                       everything after is scope text, even if it starts with '-'
+
+A manual review in a git repository ends with the evidence line
+  review: fresheyes --<provider> pass=N blocker=N substantive=N fixed=N rebutted=N oid=<40-hex>
+
+With no scope text, the staged changes are reviewed; in manual mode, when
+nothing is staged, the most recent commit is reviewed instead. An
+unrecognized option or an empty scope is an error and launches nothing.
+USAGE
+}
+
 # --- Argument parsing ---
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -126,10 +160,22 @@ while [[ $# -gt 0 ]]; do
       EVIDENCE_ONLY=1
       shift
       ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
     --)
       shift
       SCOPE_PARTS+=("$@")
       break
+      ;;
+    -*)
+      # A probe like `fresheyes.sh --version` used to launch a real review
+      # with the flag as its scope (jibot-code#ryf1). Scope text that really
+      # starts with '-' goes after '--'.
+      echo "Error: unknown option '$1'. Nothing was launched." >&2
+      usage >&2
+      exit 2
       ;;
     *)
       SCOPE_PARTS+=("$1")
@@ -137,6 +183,17 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+# An explicit scope that is empty or only whitespace would launch a review of
+# nothing in particular; refuse it rather than fall back to the staged default.
+# Join first: the substitution runs per element, and "${arr[*]}" would then
+# put a space between two blank arguments.
+SCOPE_JOINED="${SCOPE_PARTS[*]-}"
+if [[ ${#SCOPE_PARTS[@]} -gt 0 && -z "${SCOPE_JOINED//[[:space:]]/}" ]]; then
+  echo "Error: the scope text is empty. Nothing was launched." >&2
+  usage >&2
+  exit 2
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EVIDENCE_HELPER="$SCRIPT_DIR/fresheyes-evidence.py"

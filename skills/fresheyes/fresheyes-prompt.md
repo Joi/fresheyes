@@ -33,6 +33,7 @@ Review for ANYTHING that is wrong. This includes but is not limited to:
 - Inconsistent error handling/logging
 - Missing or obviously wrong tests
 - Code that doesn't match its stated purpose
+- Unproven legal, compliance, or product-policy restrictions: any new restriction, compliance gate, prohibition, or disclaimer in a plan or diff carries the burden of proof — you must be able to tie it to a human requirement (the stated review scope, a linked human ticket/spec, or an existing documented product policy, not merely an agent-authored plan in the same diff). Never ask the author to add or harden a legal, compliance, or policy restriction unless it ties to a human requirement or existing policy; if you see a significant gap, raise it as a non-blocking note for a human.
 Focus on finding the most severe problems you can - the more 'critical' and 'major' problems you discover, the better.
 
 ### For Commits/Changes
@@ -80,7 +81,7 @@ Do not pass a review you could not actually perform.
 
 ### Blocking Decision
 
-Decide whether there are blocking issues. **Anything that isn't minor or a nit is blocking.** A significant mismatch between the commit message and the actual changes IS a blocking issue.
+Decide whether there are blocking issues. **Anything that isn't minor or a nit is blocking.** A significant mismatch between the commit message and the actual changes IS a blocking issue. A new legal, compliance, or product-policy restriction, gate, or disclaimer that cannot be tied to a human requirement or existing documented policy is also blocking.
 
 ### Guidelines
 
@@ -124,5 +125,5 @@ FRESHEYES-RUN: {{RUN_HANDLE}}
 
 If you could not examine any file, write `None.` under Files Examined, followed by why, list no file there, and mark the review **FAILED**. A review that lists no file is reported to the caller as not performed, whatever its verdict.
 
-Use **PASSED** if no blocking issues found (only cosmetic/nit issues or no issues). When you mark a review **PASSED**, add a short note that if the invoking agent was instructed to iterate with Fresh Eyes, it should stop iterating because only minor/nit issues remain; Fresh Eyes may keep finding small improvements if asked to continue, so the goal is not to iterate until there is nothing left.
+Use **PASSED** if no blocking issues found (only cosmetic/nit issues or no issues). When you mark a review **PASSED**, put a short note in `## Summary` (above the `---` divider and verdict line, never between the verdict line and `FRESHEYES-RUN: {{RUN_HANDLE}}`) that if the invoking agent was instructed to iterate with Fresh Eyes, it should stop iterating because only minor/nit issues remain; Fresh Eyes may keep finding small improvements if asked to continue, so the goal is not to iterate until there is nothing left.
 Use **FAILED** if any blocking issues exist. Anything that isn't cosmetic or a nit is blocking.

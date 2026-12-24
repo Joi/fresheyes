@@ -69,6 +69,8 @@ Run it as a plain foreground command:
 bash "<base-directory>/fresheyes.sh" [--gpt|--claude|--local] "<scope from step 2>"
 ```
 
+`fresheyes.sh --help` prints the options and launches nothing. An unrecognized option or an empty scope is refused with exit 2, and nothing is launched. A scope that starts with `-` goes after `--`.
+
 Manual reviews detach automatically, so this returns within a couple of seconds and prints exactly two lines:
 
 ```
@@ -174,8 +176,8 @@ A detached launch exits 0 once its receipt is printed, so for a detached review 
 | exit | meaning |
 |---|---|
 | 0 | the review completed; read the verdict from its text (PASSED or FAILED) |
-| 1 | bad arguments, a missing prerequisite, or the provider failed or produced no review |
-| 2 | a detached launch found no `setsid` (never from `--foreground`) |
+| 1 | invalid option value or flag combination, a missing prerequisite, or the provider failed or produced no review |
+| 2 | unknown option, empty scope, or a detached launch found no `setsid` |
 | 6 | `handle_mismatch`: the result is another run's, or could not be tied to this one |
 | 7 | `unreviewed`: the reviewer examined no files; its text is printed, but it is not a review |
 
@@ -202,7 +204,8 @@ nothing.
 
 The verdict is bound the same way. In a text review it is the
 `INDEPENDENT CODE REVIEW PASSED` or `FAILED` line just above the run's own
-`FRESHEYES-RUN:` line, written flush left as a line of its own (bold or a heading is
+`FRESHEYES-RUN:` line (blank lines or horizontal rules such as `---` in between
+are allowed), written flush left as a line of its own (bold or a heading is
 fine). A verdict the reviewer quoted from a file, an earlier review, or with indentation
 or line numbers is not read as this run's verdict, so a review whose own verdict line is
 missing or misplaced reports `complete` with no `verdict` rather than someone else's.

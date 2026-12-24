@@ -16,21 +16,21 @@ a verdict (upstream #5, #13). Two rules decide which line is:
   heading. An indented, line-numbered, blockquoted or inline copy is a quote.
 - With a run handle, the verdict is bound to the run: the last FRESHEYES-RUN
   line in the file must carry this handle, and the line just above it (blank
-  lines aside) must be the marker. A quoted pair carries another run's handle,
-  and a run's handle is unknown before the run starts, so no file can carry it.
-  Without a handle (a record from before the run marker existed) the last
-  flush-left marker wins.
+  lines or horizontal rules aside) must be the marker. A quoted pair carries
+  another run's handle, and a run's handle is unknown before the run starts, so
+  no file can carry it. Without a handle (a record from before the run marker
+  existed) the last flush-left marker wins.
 
 The run marker itself is read by fresheyes-handle.py, its one home.
 
 Usage: fresheyes-verdict.py --no-files-examined <review-file>
 Exits 0 when the review's "Files Examined" section is present and lists no
 file: the reviewer says it read nothing, so the text is not a review whatever
-its verdict says. The section lists no file when its first line says so
+its verdict says. The section lists no file when its first content line says so
 ("None.", "- n/a", ...), whatever bullets explain it below, or when it has no
-list entry other than such a line. Exits 1 otherwise, including when the file
-is unreadable or has no such section. The FIRST such heading is the review's
-own; the prompt puts it first, and a later one is a quotation.
+non-negative content lines. Exits 1 otherwise, including when the file is
+unreadable or has no such section. The FIRST such heading is the review's own;
+the prompt puts it first, and a later one is a quotation.
 """
 
 import importlib.util
@@ -43,9 +43,9 @@ VERDICT_RE = re.compile(
     r"[ \t]*(?:\*\*|__)?[ \t]*$",
     re.IGNORECASE,
 )
-
-FILES_HEADING = re.compile(r"^\s*#{1,6}\s*files\s+examined\s*:?\s*$", re.IGNORECASE)
-SECTION_END = re.compile(r"^\s*(#{1,6}\s|-{3,}\s*$|\*{3,}\s*$|_{3,}\s*$)")
+RULE_RE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
+FILES_HEADING = re.compile(r"^\s*(#{1,6})\s*files\s+examined\s*:?\s*$", re.IGNORECASE)
+HEADING_RE = re.compile(r"^\s*(#{1,6})\s")
 LIST_ENTRY = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.*\S)")
 # A sentence that says no file was read may go on to say why. A short word
 # ("None", "n/a", "nothing", "no files") must stand alone: then punctuation
@@ -95,8 +95,9 @@ def bound_verdict(lines, handle):
         if found.group(1) != handle:
             return ""
         for above in range(index - 1, -1, -1):
-            if lines[above].strip():
-                return verdict_of(lines[above])
+            if not lines[above].strip() or RULE_RE.match(lines[above]):
+                continue
+            return verdict_of(lines[above])
         return ""
     return ""
 
@@ -113,21 +114,33 @@ def verdict(text: str, handle: str = "") -> str:
 
 def examined_no_files(text: str) -> bool:
     lines = text.splitlines()
-    start = next((i for i, line in enumerate(lines) if FILES_HEADING.match(line)), None)
+    start = None
+    heading_level = 0
+    for i, line in enumerate(lines):
+        match = FILES_HEADING.match(line)
+        if match:
+            start = i
+            heading_level = len(match.group(1))
+            break
     if start is None:
         return False
-    first = True
+    saw_content = False
     for line in lines[start + 1:]:
-        if SECTION_END.match(line):
+        if RULE_RE.match(line):
             break
+        heading = HEADING_RE.match(line)
+        if heading:
+            if len(heading.group(1)) <= heading_level:
+                break
+            continue
         if not line.strip():
             continue
         entry = LIST_ENTRY.match(line)
-        content = entry.group(1) if entry else line
-        if first and NO_FILE.match(content):
+        content = entry.group(1) if entry else line.strip()
+        if not saw_content and NO_FILE.match(content):
             return True
-        first = False
-        if entry and not NO_FILE.match(content):
+        saw_content = True
+        if not NO_FILE.match(content):
             return False
     return True
 
