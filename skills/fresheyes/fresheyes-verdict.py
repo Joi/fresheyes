@@ -26,9 +26,11 @@ The run marker itself is read by fresheyes-handle.py, its one home.
 Usage: fresheyes-verdict.py --no-files-examined <review-file>
 Exits 0 when the review's "Files Examined" section is present and lists no
 file: the reviewer says it read nothing, so the text is not a review whatever
-its verdict says. The section lists no file when its first content line says so
-("None.", "- n/a", ...), whatever bullets explain it below, or when it has no
-non-negative content lines. Exits 1 otherwise, including when the file is
+its verdict says. The section lists no file when every group in it (the text
+under the heading, and under each subheading) either starts with a line that
+says so ("None.", "- n/a", ...), whatever explains it below, or has no list
+entry, table row or path-naming line other than such a line. A table's header
+row and rule name no file. Exits 1 otherwise, including when the file is
 unreadable or has no such section. The FIRST such heading is the review's own;
 the prompt puts it first, and a later one is a quotation.
 """
@@ -46,6 +48,9 @@ VERDICT_RE = re.compile(
 RULE_RE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
 FILES_HEADING = re.compile(r"^\s*(#{1,6})\s*files\s+examined\s*:?\s*$", re.IGNORECASE)
 HEADING_RE = re.compile(r"^\s*(#{1,6})\s")
+TABLE_RULE_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$")
+# A path-like token: one with a slash, or a name with a short extension.
+PATH_RE = re.compile(r"(?:^|[\s`(\[,'\"])[\w.~-]*(?:/[\w.-]+|[\w-]\.[A-Za-z0-9]{1,8})(?=$|[\s`)\],:;'\"])")
 LIST_ENTRY = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.*\S)")
 # A sentence that says no file was read may go on to say why. A short word
 # ("None", "n/a", "nothing", "no files") must stand alone: then punctuation
@@ -112,6 +117,22 @@ def verdict(text: str, handle: str = "") -> str:
     return found
 
 
+def table_cells(line):
+    """The cells of a Markdown table row, or None when the line is not one."""
+    stripped = line.strip()
+    if not stripped.startswith("|"):
+        return None
+    return [cell.strip() for cell in stripped.strip("|").split("|")]
+
+
+def names_a_file(content: str) -> bool:
+    """Whether a line that is neither a list entry nor a table row names a path.
+
+    Prose such as "Repository access failed." names none; "`src/a.py`, b.md" does.
+    """
+    return bool(PATH_RE.search(content))
+
+
 def examined_no_files(text: str) -> bool:
     lines = text.splitlines()
     start = None
@@ -124,23 +145,50 @@ def examined_no_files(text: str) -> bool:
             break
     if start is None:
         return False
-    saw_content = False
-    for line in lines[start + 1:]:
+    body = lines[start + 1:]
+    # Each subheading opens its own group. A group whose first line says no file
+    # was read ignores the explanation under it, but a later group may still
+    # list files.
+    group_first = True
+    group_negative = False
+    for index, line in enumerate(body):
         if RULE_RE.match(line):
             break
         heading = HEADING_RE.match(line)
         if heading:
             if len(heading.group(1)) <= heading_level:
                 break
+            group_first = True
+            group_negative = False
             continue
-        if not line.strip():
+        if not line.strip() or group_negative:
+            continue
+        cells = table_cells(line)
+        if cells is not None:
+            if TABLE_RULE_RE.match(line):
+                continue
+            following = next((later for later in body[index + 1:] if later.strip()), "")
+            if TABLE_RULE_RE.match(following):
+                continue  # a header row names columns, not files
+            content = next((cell for cell in cells if cell), "")
+            if not content:
+                continue
+            if group_first and NO_FILE.match(content):
+                group_negative = True
+                continue
+            group_first = False
+            if not NO_FILE.match(content):
+                return False
             continue
         entry = LIST_ENTRY.match(line)
         content = entry.group(1) if entry else line.strip()
-        if not saw_content and NO_FILE.match(content):
-            return True
-        saw_content = True
-        if not NO_FILE.match(content):
+        if group_first and NO_FILE.match(content):
+            group_negative = True
+            continue
+        group_first = False
+        if NO_FILE.match(content):
+            continue
+        if entry or names_a_file(content):
             return False
     return True
 

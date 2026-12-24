@@ -189,6 +189,21 @@ check_none "plain comma-separated file line" 1 "$TMP_DIR/plain-comma-files.md"
 printf '## Files Examined\n| File | Notes |\n|---|---|\n| src/a.py | read |\n' > "$TMP_DIR/table-files.md"
 check_none "markdown table of files" 1 "$TMP_DIR/table-files.md"
 
+printf '## Files Examined\n| File | Notes |\n|---|---|\n' > "$TMP_DIR/table-header-only.md"
+check_none "a table with a header and no rows" 0 "$TMP_DIR/table-header-only.md"
+
+printf '## Files Examined\n| File | Notes |\n|---|---|\n| None | access was denied |\n' > "$TMP_DIR/table-none-row.md"
+check_none "a table whose only row says None" 0 "$TMP_DIR/table-none-row.md"
+
+printf '## Files Examined\nRepository access failed.\n' > "$TMP_DIR/prose-failed.md"
+check_none "prose that names no file" 0 "$TMP_DIR/prose-failed.md"
+
+printf '## Files Examined\n### Changed\nNone.\n### Context\n- README.md\n' > "$TMP_DIR/subheading-none-then-files.md"
+check_none "None under one subheading, files under the next" 1 "$TMP_DIR/subheading-none-then-files.md"
+
+printf '## Files Examined\n### Changed\nNone.\n- explained: the diff was empty\n### Context\nNone.\n' > "$TMP_DIR/subheadings-all-none.md"
+check_none "every subheading says None" 0 "$TMP_DIR/subheadings-all-none.md"
+
 printf '## Files Examined\n### Changed\nNone.\n' > "$TMP_DIR/subheading-none.md"
 check_none "subheading followed by None." 0 "$TMP_DIR/subheading-none.md"
 

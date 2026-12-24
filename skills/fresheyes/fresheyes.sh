@@ -57,8 +57,10 @@ Launches an independent code review. Manual mode detaches by default and
 prints FRESHPID=<id>; --foreground (alias --no-detach) runs synchronously.
 
   --gpt, --claude, --local,                reviewer (default: $FRESHEYES_PROVIDER or gpt);
-  --provider gpt|claude|local              --local needs FRESHEYES_LOCAL_BASE_URL and
-                                           FRESHEYES_LOCAL_MODEL and is advisory only
+  --provider gpt|claude|local              --local is advisory only and reviews on
+                                           http://azbd3:8081/v1 with Qwen3.8-Flash-Next
+                                           unless FRESHEYES_LOCAL_BASE_URL and
+                                           FRESHEYES_LOCAL_MODEL override them
   --manual, --automatic, --mode MODE       review mode (default: manual)
   --foreground, --no-detach                run in the foreground
   --since COMMIT                           review git diff COMMIT..HEAD (manual mode only);
@@ -71,7 +73,7 @@ prints FRESHPID=<id>; --foreground (alias --no-detach) runs synchronously.
   -h, --help                               print this help and exit; launches nothing
   --                                       everything after is scope text, even if it starts with '-'
 
-A manual review in a git repository ends with the evidence line
+A manual --gpt or --claude review in a git repository ends with the evidence line
   review: fresheyes --<provider> pass=N blocker=N substantive=N fixed=N rebutted=N oid=<40-hex>
 
 With no scope text, the staged changes are reviewed; in manual mode, when
