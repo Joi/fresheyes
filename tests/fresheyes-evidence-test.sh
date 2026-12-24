@@ -376,8 +376,38 @@ rm -f "$FAKE_BIN/git"
 [[ "$status" -eq 3 ]] || fail "--evidence with a failing merge-base exited $status, want 3"
 grep -Fq "could not tell whether" "$TEST_TMP/evidence-mb-error.stderr" \
   || fail "the merge-base-error refusal does not say why: $(cat "$TEST_TMP/evidence-mb-error.stderr")"
+
+# origin/HEAD still resolves at a retained origin/master that predates the
+# review, while the reviewed commit landed on origin/main: every candidate is
+# checked, so origin/main's refusal still fires.
+ROOT_COMMIT="$(git -C "$REPO" rev-list --max-parents=0 HEAD | head -n 1)"
+git -C "$REPO" update-ref refs/remotes/origin/master "$ROOT_COMMIT"
+run_fe evidence-stale-master --evidence
+[[ "$status" -eq 3 ]] || fail "--evidence with a stale origin/master exited $status, want 3 (checked only origin/HEAD?)"
+grep -Fq "refs/remotes/origin/main already contains" "$TEST_TMP/evidence-stale-master.stderr" \
+  || fail "the stale-master refusal does not name origin/main: $(cat "$TEST_TMP/evidence-stale-master.stderr")"
+git -C "$REPO" update-ref -d refs/remotes/origin/master
+
+# origin/HEAD dangling and neither fallback present: origin is known but its
+# default branch is not, so the guard cannot run and refuses.
+git -C "$REPO" update-ref -d refs/remotes/origin/main
+run_fe evidence-no-base --evidence
+[[ "$status" -eq 3 ]] || fail "--evidence with no resolvable origin branch exited $status, want 3"
+grep -Fq "none of origin/HEAD, origin/main and origin/master resolves" "$TEST_TMP/evidence-no-base.stderr" \
+  || fail "the no-base refusal does not say why: $(cat "$TEST_TMP/evidence-no-base.stderr")"
+
+# A resolvable base that predates the reviewed commit (merge-base exit 1):
+# the branch's own review is posted for the later HEAD.
+git -C "$REPO" update-ref refs/remotes/origin/main "$H5"
+git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+H_OTHER="$(git -C "$REPO" rev-parse HEAD)"
+run_fe evidence-unlanded --evidence --fixed 1
+[[ "$status" -eq 0 ]] || { cat "$TEST_TMP/evidence-unlanded.stderr" >&2; fail "--evidence over an unlanded review exited $status, want 0"; }
+expect_line "$TEST_TMP/evidence-unlanded.stdout" "review: fresheyes --gpt pass=2 blocker=2 substantive=1 fixed=1 rebutted=0 oid=$H_OTHER"
+grep -Fq "reviewed head $H5b" "$TEST_TMP/evidence-unlanded.stderr" || fail "--evidence over an unlanded review does not name the reviewed head"
+
 git -C "$REPO" checkout -q -
-git -C "$REPO" update-ref -d refs/remotes/origin/HEAD
+git -C "$REPO" symbolic-ref --delete refs/remotes/origin/HEAD
 git -C "$REPO" update-ref -d refs/remotes/origin/main
 
 # --- 8. a detached review: the child names the parent's HEAD, and the poller hands back the line ---

@@ -290,18 +290,22 @@ def git_status(*args):
                           stderr=subprocess.DEVNULL).returncode
 
 
-def default_branch():
-    """origin's default branch as a commit-ish, or None. origin/HEAD is taken
-    only when its target resolves: a clone whose origin/HEAD still names a
-    branch the remote has since dropped (origin/master after a rename to main)
-    would otherwise hand merge-base a missing ref (jibot-code#9s8v)."""
-    out = git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
-    if out and out.strip() and commit_of(out.strip()):
-        return out.strip()
-    for ref in ("refs/remotes/origin/main", "refs/remotes/origin/master"):
-        if commit_of(ref):
-            return ref
-    return None
+def landed_bases():
+    """Every ref that may be origin's default branch, as resolved refs, and
+    whether origin is known here at all. A review of a commit any of them
+    holds is an earlier change's. All are checked, not the first: origin/HEAD
+    can dangle at a branch the remote dropped (origin/master after a rename to
+    main), or still resolve because fetch did not prune it, while the commit
+    landed on origin/main (jibot-code#9s8v)."""
+    target = (git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD") or "").strip()
+    candidates = [target] if target else []
+    candidates += ["refs/remotes/origin/main", "refs/remotes/origin/master"]
+    bases = []
+    for ref in candidates:
+        if ref not in bases and commit_of(ref):
+            bases.append(ref)
+    known = bool(target) or git("remote", "get-url", "origin") is not None
+    return bases, known
 
 
 def cmd_line(argv):
@@ -315,19 +319,24 @@ def cmd_line(argv):
     for oid in history.split():
         rec = read_record(oid)
         if rec:
-            base = default_branch()
-            if oid != head and base:
-                # 0: base contains oid; 1: it does not; anything else is an
-                # error, and an error cannot show the review is this branch's.
-                status = git_status("merge-base", "--is-ancestor", oid, base)
-                if status == 0:
-                    die("the newest recorded review on HEAD's history is of %s, which %s already "
-                        "contains: it reviewed an earlier change, not this branch. Review this "
-                        "branch first." % (oid, base), 3)
-                if status != 1:
-                    die("could not tell whether %s already contains the reviewed commit %s "
-                        "(git merge-base exited %d); refusing to post evidence that may be "
-                        "an earlier change's." % (base, oid, status), 3)
+            if oid != head:
+                bases, known = landed_bases()
+                if known and not bases:
+                    die("origin is configured but none of origin/HEAD, origin/main and "
+                        "origin/master resolves, so it cannot tell whether %s has already "
+                        "landed; fetch origin and retry." % oid, 3)
+                for base in bases:
+                    # 0: base contains oid; 1: it does not; anything else is an
+                    # error, and an error cannot show the review is this branch's.
+                    status = git_status("merge-base", "--is-ancestor", oid, base)
+                    if status == 0:
+                        die("the newest recorded review on HEAD's history is of %s, which %s "
+                            "already contains: it reviewed an earlier change, not this branch. "
+                            "Review this branch first." % (oid, base), 3)
+                    if status != 1:
+                        die("could not tell whether %s already contains the reviewed commit %s "
+                            "(git merge-base exited %d); refusing to post evidence that may be "
+                            "an earlier change's." % (base, oid, status), 3)
             if oid != head:
                 print("fresheyes-evidence: reviewed head %s; HEAD %s is %s commit(s) later"
                       % (oid, head, (git("rev-list", "--count", "%s..%s" % (oid, head)) or "?").strip()),
