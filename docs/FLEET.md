@@ -50,6 +50,9 @@ reviewer's runtime claim before acting on it, keep composed procedures out of
 a document under review). The branch is cut
 from 9997894, the merge base, because the integration branch has not taken
 upstream since; it merges cleanly into `upstream/main` too.
+`fleet-2026.12.24.3` makes `--evidence`'s landed-review guard check its
+own inputs (kata jibot-code#9s8v): `origin/HEAD` counts only when its target
+resolves, and a `git merge-base` error refuses instead of passing.
 
 This file exists only on the integration branch. It is not offered upstream.
 
@@ -305,7 +308,13 @@ which upstream has not merged.
 - `--fixed N`, `--rebutted N` and `--kata <issue>` fill in and post the line;
   `--evidence` prints or posts it for a later HEAD with no review, and
   refuses when the newest recorded review is of a commit `origin`'s default
-  branch already holds. kata is
+  branch already holds. The default branch is `origin/HEAD`'s target only
+  when that target resolves, else `origin/main`, else `origin/master`: a clone
+  whose `origin/HEAD` still names a branch the remote dropped passed the guard
+  and posted a landed commit's round (jibot-code#9s8v). A `merge-base` error
+  is "cannot tell" and refuses (exit 3). A rebased branch whose reviewed head
+  left its history finds no record of its own and is refused too; review it
+  again. kata is
   called as `kata comment <issue> --body-file F --idempotency-key K --agent`,
   `FRESHEYES_KATA_BIN` names another binary (the tests' fake).
 

@@ -284,10 +284,19 @@ def cmd_finish(argv):
     return 0
 
 
+def git_status(*args):
+    """A git command's exit status alone, for commands that answer by it."""
+    return subprocess.run(["git", *args], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode
+
+
 def default_branch():
-    """origin's default branch as a commit-ish, or None."""
+    """origin's default branch as a commit-ish, or None. origin/HEAD is taken
+    only when its target resolves: a clone whose origin/HEAD still names a
+    branch the remote has since dropped (origin/master after a rename to main)
+    would otherwise hand merge-base a missing ref (jibot-code#9s8v)."""
     out = git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
-    if out and out.strip():
+    if out and out.strip() and commit_of(out.strip()):
         return out.strip()
     for ref in ("refs/remotes/origin/main", "refs/remotes/origin/master"):
         if commit_of(ref):
@@ -307,10 +316,18 @@ def cmd_line(argv):
         rec = read_record(oid)
         if rec:
             base = default_branch()
-            if oid != head and base and git("merge-base", "--is-ancestor", oid, base) is not None:
-                die("the newest recorded review on HEAD's history is of %s, which %s already "
-                    "contains: it reviewed an earlier change, not this branch. Review this "
-                    "branch first." % (oid, base), 3)
+            if oid != head and base:
+                # 0: base contains oid; 1: it does not; anything else is an
+                # error, and an error cannot show the review is this branch's.
+                status = git_status("merge-base", "--is-ancestor", oid, base)
+                if status == 0:
+                    die("the newest recorded review on HEAD's history is of %s, which %s already "
+                        "contains: it reviewed an earlier change, not this branch. Review this "
+                        "branch first." % (oid, base), 3)
+                if status != 1:
+                    die("could not tell whether %s already contains the reviewed commit %s "
+                        "(git merge-base exited %d); refusing to post evidence that may be "
+                        "an earlier change's." % (base, oid, status), 3)
             if oid != head:
                 print("fresheyes-evidence: reviewed head %s; HEAD %s is %s commit(s) later"
                       % (oid, head, (git("rev-list", "--count", "%s..%s" % (oid, head)) or "?").strip()),

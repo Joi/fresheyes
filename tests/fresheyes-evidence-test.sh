@@ -352,6 +352,30 @@ commit_change unreviewed-branch-work >/dev/null
 run_fe evidence-forked --evidence
 [[ "$status" -eq 3 ]] || fail "--evidence on an unreviewed branch over a landed review exited $status, want 3"
 grep -Fq "already contains" "$TEST_TMP/evidence-forked.stderr" || fail "the forked-branch refusal does not say why"
+
+# origin/HEAD dangling at origin/master, which this clone does not have (the
+# remote renamed it to main): the guard falls through to origin/main and still
+# refuses (jibot-code#9s8v).
+git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
+run_fe evidence-dangling --evidence
+[[ "$status" -eq 3 ]] || fail "--evidence with a dangling origin/HEAD exited $status, want 3 (posted a landed review?)"
+grep -Fq "refs/remotes/origin/main already contains" "$TEST_TMP/evidence-dangling.stderr" \
+  || fail "the dangling-origin/HEAD refusal does not name origin/main: $(cat "$TEST_TMP/evidence-dangling.stderr")"
+[[ ! -s "$TEST_TMP/evidence-dangling.stdout" ]] || fail "--evidence with a dangling origin/HEAD printed a line"
+
+# merge-base failing (not exit 1, "not contained") cannot clear the guard.
+REAL_GIT_9S8V="$(command -v git)"
+cat > "$FAKE_BIN/git" <<EOF
+#!/usr/bin/env bash
+if [[ "\$1" == "merge-base" && "\$2" == "--is-ancestor" ]]; then exit 128; fi
+exec "$REAL_GIT_9S8V" "\$@"
+EOF
+chmod +x "$FAKE_BIN/git"
+run_fe evidence-mb-error --evidence
+rm -f "$FAKE_BIN/git"
+[[ "$status" -eq 3 ]] || fail "--evidence with a failing merge-base exited $status, want 3"
+grep -Fq "could not tell whether" "$TEST_TMP/evidence-mb-error.stderr" \
+  || fail "the merge-base-error refusal does not say why: $(cat "$TEST_TMP/evidence-mb-error.stderr")"
 git -C "$REPO" checkout -q -
 git -C "$REPO" update-ref -d refs/remotes/origin/HEAD
 git -C "$REPO" update-ref -d refs/remotes/origin/main
